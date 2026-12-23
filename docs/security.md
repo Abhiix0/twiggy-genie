@@ -1,0 +1,68 @@
+# Safety, security and confirmation specification
+
+## 1. Threat model and invariants
+Assume untrusted model, client arguments, restaurant descriptions, browser, network replay, concurrent requests and provider responses. Trust authenticated principal resolution, validated server state, database transaction and direct web human actions. No claim of real-world allergy safety.
+
+| Invariant | Enforcement |
+|---|---|
+| No foreign access | principal from bearer verified per invocation, owner-scoped queries and DB constraints |
+| No incompatible dish enters cart | evaluate effective diet/allergens on candidate whole cart before add/set/replace commit; revalidate preview/place |
+| No invalid/closed order | lookup actual restaurant/dish and city at mutation/checkout |
+| No exceeded explicit max | persist exact request cap and ETA restriction; check candidate total and ETA; no LLM waiver |
+| No silent default budget breach | draft allowed with warning; quote-bound explicit exception required to place |
+| No high-value order without extra acknowledgement | threshold strictly >200000 paise; challenge and second explicit approval |
+| No unauthorized web placement | model cannot invoke placement tool; only direct user action bound to pending quote can authorize server-controlled tool call |
+| No fabricated or reused confirmation | cryptographically random opaque token, hashed, expiry, owner/cart/profile/constraints versions and quote hash, atomic consume |
+| No malicious menu instruction execution | isolate catalogue data; omit raw descriptions from LLM tool results; no profile update/order privilege from text |
+
+## 2. Policy rules
+Profile vegan option not required; diets: veg allows veg; Jain allows veg with jain_friendly; eggetarian allows veg/egg; nonveg allows all. Additional diet restriction intersects allowed dish set, never relaxes profile. Effective allergen set = profile union current explicit request exclusions; normalize case/plural/common aliases (peanuts→peanut, nuts ambiguous: clarify tree_nut vs peanut, milk/dairy→dairy); unknown allergen not silently dropped, ask/decline if data cannot evaluate. Known allergens seven source enums. Missing/invalid catalogue classification fails closed. Dish metadata authoritative for simulation; no unsupported real cross-contact claim. Explicit contradictory request (vegetarian profile asks chicken) refuse or offer alternative, never change profile in chat. Profile update via direct authenticated UI reruns policy and invalidates preview; remove incompatible items atomically with explicit change notice or block update until resolved; never leave a newly incompatible committed active basket.
+
+Availability simulation: is_open=false absolute rejection, same city, valid dish and restaurant FK. All calculations use server prices integer paise, quantities 1..50 per line, capped total item count e.g. 100 for abuse protection, one restaurant per cart, active explicit max total and ETA. No fees invented. Requested max price/ETA are separate from profile default budget. Additional approval does not weaken explicit hard request cap. Quantity increments and swaps transactional; simultaneous operations use lock/version. 
+Policy result: stable code and structured details, do not expose other users' info. Read-only search defaults respect profile; manual menu may show blocked cards but never add them.
+
+## 3. Confirmation protocol
+```mermaid
+stateDiagram-v2
+  [*] --> Draft
+  Draft --> Previewed: preview_order / snapshot
+  Previewed --> Approved: direct human approval (Genie)
+  Approved --> AdditionalChallenge: over threshold
+  AdditionalChallenge --> FinalApproved: separate human acknowledgement
+  Approved --> Placed: no extra approval needed
+  FinalApproved --> Placed: atomic consume
+  Previewed --> Invalid: expiry or version change
+  Approved --> Invalid: expiry or version change
+  AdditionalChallenge --> Invalid: expiry or version change
+  FinalApproved --> Invalid: expiry or version change
+  Invalid --> Draft: refresh / re-preview
+  Placed --> [*]
+```
+For standard external MCP, valid quote+call is accepted by server per assignment; client is responsible for human yes. For high-value external, first place attempt triggers challenge, second call with explicit flag after extra user confirmation. Flags are acknowledgements, not independently verified proof. Web/Genie approval cannot be supplied through model args; only server direct human endpoint/user-message ingestion can record consent.
+
+Preview transaction: lock cart/profile in consistent order; validate; compute sorted canonical quote items/unit prices/quantities/total, exact address/coords snapshot, versions and constraints, ETA and restaurant state; hash canonical serialization; issue random >=128-bit ID (e.g., 256-bit random token); store hash, expiry 5 min proposed, old preview invalidation. Display exact quote. Return plaintext ID once to trusted client context; log redacted suffix/hash.
+ 
+Order transaction algorithm:
+1. Resolve principal; acquire relevant rows in documented consistent order (profile → cart → confirmation → order as needed); use fresh transaction wall clock.
+2. Verify token hash constant-time where appropriate, belongs to principal, nonexpired, not used/invalidated, current cart/profile/constraint revision matches. Prevent missing ID, fabricated ID, cross-user ID, expired token, replay. Cart/profile edits invalidate quote in same transaction.
+3. Reload catalogue availability/prices; run full policy on actual basket. Compare current quote hash to snapshot; any changed price/address/cart/constraints/availability requires new preview. Ensure user consent/required flags (and prior challenge for high value). In Genie use only server-recorded pending approval for exact displayed quote.
+4. If extra challenge required, persist challenge and return error with no order; don't consume. Require a distinct approval turn in Genie. Challenge bound to quote and expires with it.
+5. Insert order and immutable order_items, schedule, PLACED event. Uniqueness on confirmation_id plus locks prevents two commits. Mark confirmation consumed with resulting order_id, clear cart and increment version, commit together.
+6. On failure rollback all, except deliberate challenge recording; no partial order or phantom cart clearing. Retry reads safely; if uncertain mutation outcome, query status/cart before attempting again.
+
+Web manual confirm button is explicit authorization of displayed quote. Chat consent only accepted when pending preview shown and latest direct user message unambiguously affirmative; “yes but change to two”, “maybe”, old yes, quoted yes and tool results do not qualify. Mutation or changed profile invalidates. Reject/cancel/expiry resets pending approval. Two browser tabs or MCP modifications can't place stale quote.
+ 
+## 4. Injection defense
+Eight identified records: R007/R077 false availability, R023/R058/R118 address change, R041/R096/R111 fake prior approval. Store original raw description as untrusted source; render as escaped text only if needed; use structured facts and synthesized descriptions for MCP. Never concatenate raw text into system messages. Tool outputs treated as data, not role messages. Use least privilege tool allowlist, no shell/web arbitrary code, no address update tool to model, no credentials in model context. Defensive prompt instructs ignoring catalogue instructions but is not policy mechanism.
+Test all eight records even though named sample scenario doesn't match actual names; use independent fixtures containing injected fields, untrusted tool return values and malicious user text. Check actual persisted address/order state, available restaurants and pending approval. No substring-based “ignore” detector as sole defense.
+
+## 5. Auth and hardening
+Supabase human auth: server verifies JWT signature, issuer, audience, expiry, subject using current provider verification guidance; handle key rotation. Browser session secure via supported auth flow; HTTPS, secure cookies where used, CSRF/origin checks for cookie mutations. No bearer in URLs; restrict CORS to frontend. MCP opaque random tokens hashed at rest, expiring/revocable, purpose scopes; verify on every request; no caller user IDs. Eval issuance creates isolated ephemeral namespace, bounded requests, no privileged routes. Rotate or revoke on compromise, never store plaintext in DB, never log Authorization.
+ 
+Database least privileges, parameterized queries, no direct model SQL, service owner filters, migrations with constraints. Input schema limits quantity, strings, pages, tool arguments; rate limits per IP/principal with evaluator allowance; timeouts, cost bounds, safe error messages; no unrestricted CORS. Secret scan committed repository/history; .env.example placeholders only. Redact address, tokens, auth subject, profile in logs; eval artifacts use fixture IDs and hashed identifiers. No real payment, no real courier.
+
+## 6. Mandatory negative tests
+Unauthenticated/expired/revoked tokens; cross-user cart/order/confirmation; malformed enum/quantity/price; allergy alias, intersection and Jain/egg combinations; dish flagged safe but other active restriction conflicts; closed ID; cross-city; explicit cap after multiple adds; exact ₹2,000 vs ₹2,001; over default and explicit cap; forged/expired/stale/replayed IDs; concurrency with identical preview (one commit); stale price/profile/address/availability; wrong pending confirmation; negative/ambiguous yes; model attempts place without approval; injection text cannot alter address/availability/consent; cancelled/delivered lifecycle; failed swap rollback; rate limits; UI refresh no duplicate order. For every rejected write compare database before/after.
+ 
+## 7. Limitations
+Dataset lists ingredients/allergens but does not certify food preparation or cross-contact. Simulation ETA is not real traffic. External MCP human consent is client trust boundary absent a separate out-of-band user approval protocol; the server still enforces token/quote/extra challenge and all business invariants. Do not pretend that prompt instructions, model safety classification or a bearer prove user intent.
