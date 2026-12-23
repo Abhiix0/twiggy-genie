@@ -187,6 +187,7 @@ class Cart(Base):
     __tablename__ = "carts"
     __table_args__ = (
         UniqueConstraint("id", "restaurant_id", name="uq_carts_id_restaurant_id"),
+        UniqueConstraint("id", "user_id", name="uq_carts_id_user_id"),
         CheckConstraint("version >= 1 AND constraint_revision >= 0", name="versions"),
         CheckConstraint("jsonb_typeof(active_constraints) = 'object'", name="constraints"),
     )

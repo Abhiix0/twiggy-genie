@@ -6,7 +6,7 @@ from twiggy.config import Settings
 from twiggy.models import CatalogueSeed, Dish, Restaurant
 from twiggy.values import DISH_COUNT, RESTAURANT_COUNT, SEED_VERSION
 
-SCHEMA_REVISION = "0002_p01_commerce"
+SCHEMA_REVISION = "0003_p02_orders"
 
 
 def create_database_engine(settings: Settings) -> Engine | None:

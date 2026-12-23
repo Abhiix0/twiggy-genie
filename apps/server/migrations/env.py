@@ -4,7 +4,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
 from twiggy.config import Settings
-from twiggy.models import SCHEMA, Base
+from twiggy.models import SCHEMA
+from twiggy.order_models import Base
 
 
 def include_name(
