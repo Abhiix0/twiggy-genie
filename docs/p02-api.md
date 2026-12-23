@@ -19,7 +19,7 @@ The preview reuses the cart policy, holds the relevant rows, and binds the cart 
 2. Above 200,000 paise, the first approval returns `state: "high_value_required"` and `code: "HIGH_VALUE_APPROVAL_REQUIRED"`. It records the first approval and leaves the cart and order history untouched. Present the additional approval prompt, then submit a second confirmation with `approve: true` and `approve_high_value: true`. The first acknowledgment remains recorded. A premature high-value flag receives 409 and leaves the quote unchanged.
 3. Once the response state is `approved`, call `POST /api/orders` with that confirmation ID. It rechecks the versions, current quote, policies and recorded approvals. Active explicit budget and ETA limits always apply. Success consumes the quote, captures immutable order details, clears the purchased basket and its saved request limits, increments the cart version, and commits `PLACED`.
 
-The authenticated client is responsible for displaying the quote and sending the approval only after a direct user action. The bearer and body cannot attest to human presence. P02 exposes this direct-client REST flow. The later MCP adapter will implement the distinct tool acknowledgement flow in the [MCP contract](mcp-contract.md).
+The authenticated client is responsible for displaying the quote and sending approval after a direct user action. The bearer and body cannot attest to human presence. P03's separate MCP confirmation IDs follow the [MCP tool approval flow](mcp-contract.md#place_order). They cannot approve or place an order on these REST endpoints.
 
 | Code | HTTP | Meaning |
 |---|---|---|

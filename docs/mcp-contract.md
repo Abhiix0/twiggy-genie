@@ -1,12 +1,15 @@
-# Twiggy MCP + integration contract (proposed v1)
-The brief fixes endpoint, authentication, eight tool names, test-token shape, and confirmation semantics. It does not supply complete argument/response schemas. The schemas here are proposed stable public contracts; verify evaluator instructions if more detail appears. Preserve compatibility and document any changes.
+# Twiggy MCP and integration contract
+
+P03 implements the repository's competition contract for the exact endpoint, bearer authentication, eight mandatory tool names, evaluator token shape, and confirmation workflow. The private brief remains unavailable in this workspace. The Python SDK publishes the implemented JSON Schemas in `tools/list`.
 
 ## 1. Transport and authentication
 - `https://<backend>/mcp` exact path, remote Streamable HTTP, official Python SDK, JSON-RPC MCP protocol (not a hand-rolled REST endpoint).
 - Authorization: Bearer <token> on initialize, discovery, each invocation and applicable stream requests. Validate token before tool access, expiration/revocation and scope. No token in URL, LLM args, logs or tool payload.
-- Prefer stateless transport; use supported SDK lifecycle, honor MCP negotiation/content types and session headers if stateful. Use authenticated real client SDK in Genie. Validate with deployed MCP Inspector or actual compatible client; do not infer compatibility from ordinary curl.
+- Stateless transport uses the official Python SDK 2.4.1 and the parent FastAPI lifespan. Legacy `2025-11-25` requests negotiate through `initialize` and use SSE on POST. The SDK's `2026-07-28` transport uses a versioned per-request envelope and returns JSON for short commerce calls. No session ID is issued. Requests carrying one receive HTTP 400 after authentication. There is no resumable event stream or standalone subscription for these tools.
+- Set `MCP_ALLOWED_HOSTS` and `MCP_ALLOWED_ORIGINS` as JSON lists. Absent Origin is valid for non-browser clients. Present Origin must match the allowlist. Legacy clients should accept both `application/json` and `text/event-stream`. The request body is capped at 64 KiB.
 - All profile/cart/order operations resolve current principal from bearer. Tool schemas never accept user_id, caller prices, addresses, or override diet/allergens.
-- Authentication failures should be transport-level HTTP 401/403 as applicable; business errors return MCP tool error/structured result rather than fake success; invalid args protocol/schema error. Stable user-safe domain codes below.
+- Invalid or revoked credentials return HTTP 401 with `WWW-Authenticate: Bearer`. Malformed envelopes and unknown tool names are SDK protocol errors. Known tools with invalid arguments return an `isError` result with `VALIDATION_ERROR`. Transport and tool responses disable caching.
+- The bearer can be an evaluator token, a supported signed Supabase access token, or a `tg_mcp_` token issued to a signed-in human. Clients must support configuring the Authorization header directly. OAuth discovery and browser CORS preflight are outside this contract.
  
 ## 2. Eval token (mandatory REST)
 ```http
@@ -16,14 +19,14 @@ Content-Type: application/json
 {"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}
 ```
 - `diet`: veg | jain | eggetarian | nonveg; allergens list normalized against seven known labels; city one of six supported; budget integer rupees >=0 (accept omitted budget default 500 for provided intents that lack it; documented). Unknown values reject with 422; each successful request creates fresh UUID principal, profile, demo address/coordinates, empty cart; no real email/phone.
-- Return HTTP 201 or 200 with `{"token":"<opaque high-entropy bearer>"}` exactly at minimum. Proposed token TTL 24h, configurable, rate-limit generously enough for evaluator (fresh each scenario); no secret required. Hash token at rest, no user-selected privileged scopes; eval tokens restricted to own MCP and necessary eval endpoints only. Rate limiter must not block normal test batch. Never grant real human account access. 
+- Return HTTP 201 with `{"token":"<opaque high-entropy bearer>"}`. Default TTL is 24 hours, configurable. Tokens are hashed at rest and resolve only the evaluator's own principal. Evaluators cannot issue human integration tokens.
 - README example:
 ```bash
 curl -sS -X POST "$BASE/api/eval/token" \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
-Configure tested client with remote URL and Authorization header per its actual supported connection mechanism; do not promise all assistants can connect without verifying client and auth support. Integration token page issues/revokes user-scoped tokens from signed-in human session.
+Human integration token endpoints require the signed Supabase bearer. `POST /api/mcp/tokens` returns 201 with `token_id` (UUID), `token` (shown once), and `expires_at` (UTC). The issued token expires in 30 days and works only at `/mcp` as the same human principal. `DELETE /api/mcp/tokens/{id}` revokes an active owned integration token and returns 204. Missing, foreign, and already-revoked IDs return 404. Set up a profile through the existing human REST routes before using commerce.
 
 ## 3. Schema conventions
 All inputs strict Pydantic models with extra fields forbidden; JSON Schema in tools/list and structured output schema advertised where SDK supports. No arbitrary expressions. Use model constraints, enum values, explicit examples and bounded strings. Typed result envelope:
@@ -35,12 +38,15 @@ All inputs strict Pydantic models with extra fields forbidden; JSON Schema in to
 ```
 MCP structuredContent and text content consistent; error flagged isError where appropriate; ensure evaluator can access data including confirmation_id. No role/instruction text in catalogue. Responses include original IDs and integer money; `price` (rupees) alongside canonical `price_paise` for intuitive callers, consistent totals. Types below use optional '?' and symbolic types. Enum strings: Diet as above, VegType veg|egg|nonveg; Allergen dairy|gluten|soy|peanut|tree_nut|egg|shellfish; Cuisine from dataset; city from dataset. IDs validated as bounded strings, exact original IDs, unknown → NOT_FOUND. Page limit 1..50 (default 20), offset >=0.
 
+SDK tool annotations describe effects for clients. Tracking can persist due events, and previewing supersedes a previous quote. Authorization and policy checks run in the shared services independently of these annotations.
+
 ### Shared result shapes
-- Restaurant {restaurant_id, name, city, cuisine, rating, is_open, open_hours, price_band, distance_km, eligible_dish_count, min_price, min_price_paise, min_eta_minutes, matching_dishes: DishSummary[]}. Matching list capped e.g. 3; get_menu for full page.
+- Restaurant {restaurant_id, name, city, cuisine, rating, is_open, open_hours, price_band, distance_km, eligible_dish_count, min_price, min_price_paise, min_eta_minutes, matching_dishes: DishSummary[]}. Matching list capped at three. Use `get_menu` for a full page.
 - DishSummary {dish_id, restaurant_id, name, veg_type, jain_friendly, spice_level, allergens[], price, price_paise, prep_minutes, eta_minutes, rating, available, constraint_match}. No raw free-text instructions.
-- Cart {cart_id, version, restaurant_id|null, items:[{dish: DishSummary, quantity, line_total_paise}], total_paise, total (rupees), default_budget_paise, request_budget_paise|null, budget_remaining_paise, eta_minutes|null, checks:[{code,passed,message}], requires_budget_override, requires_high_value_confirmation, currency:"INR"}.
-- Preview {confirmation_id, cart_version, expires_at ISO UTC, cart/immutable item snapshot, total_paise, delivery_address summary, eta_minutes, checks, requires_budget_override, requires_high_value_confirmation}. Do not put full address in LLM context; show trusted preview in UI, redact agent payload as appropriate.
-- Order {order_id, restaurant_id, status, items snapshot, total_paise, eta_minutes, remaining_minutes, created_at, events:[{status,at}], cancellable, simulated:true}.
+- Cart {cart_id, version, constraint_revision, restaurant_id|null, items:[{dish: DishSummary, quantity, line_total_paise}], total_paise, total (rupees), default_budget_paise, request_budget_paise|null, budget_remaining_paise, eta_minutes|null, active_constraints, checks:[{code,passed,message}], requires_budget_override, requires_high_value_confirmation, currency:"INR"}.
+- Preview includes `confirmation_id`, UTC `expires_at`, cart ID and version, profile version and restrictions, constraint revision and values, restaurant ID and name, delivery address and coordinate source, item snapshots, total and default budget in paise, prep/travel/ETA minutes, checks, both approval flags, and INR currency. Display the address in trusted client UI and keep it out of model context.
+- Order includes `order_id`, restaurant ID and name, delivery address snapshot, status, item snapshots, `total_paise`, `eta_minutes`, `remaining_minutes`, `created_at`, `events:[{status,at}]`, `cancellable`, `simulated:true` and INR currency.
+- Quote and order item snapshots include dish ID, name, quantity, unit price and line total in paise, prep time, diet classification, Jain compatibility, and allergen labels.
 - Paginated<T> {items:T[], total_count, limit, offset, has_more}.
 
 ## 4. Eight required tools
@@ -71,14 +77,16 @@ Input: `restaurant_id: string`, optional `query, diet, veg_only, exclude_allerge
 Input: `dish_id:string, quantity?:int=1, expected_version?:int, max_total?:int, exclude_allergens?:Allergen[], diet?:Diet, max_eta_minutes?:int`. Quantity increment semantics; max_total in rupees, persisted active explicit cap if supplied, cannot silently loosen existing cap. Optional dietary/allergen restrictions tighten current cart. All explicit cart constraints apply to proposed whole cart. If existing line + increment >50 reject; restaurant mismatch returns CART_RESTAURANT_CONFLICT, no implicit cart clearing. Dish availability, price, diet, allergens, ETA, explicit cap checked before commit; total above default budget allowed as draft marked needs approval, never place without approved exception. Return Cart.
 
 ### view_cart
-Input: object with no fields. Return Cart including validation state and latest versions. No mutation except optional materializing current read state.
+Input: object with no fields. Return Cart including validation state, latest versions, and `active_constraints`. This read leaves the cart unchanged.
 
 ### preview_order
-Input: object with no required fields; optional `expected_version:int`. Return Preview; revalidate all items, exact amounts, availability, request cap and policy. Empty cart fails. Generates unpredictable single-use confirmation ID, proposed 5 minute TTL, binds user/cart/profile/constraint revision/hash. Invalidate any prior active preview (same cart). Exceeding default budget or ₹2,000 returns preview with required flags; does not place. No model-provided quote or amount.
+Input supports optional `expected_version:int`. Returns the exact quote, including delivery address and coordinate source, plus an opaque `confirmation_id` and expiration. The default expiry is five minutes. The quote binds owner, cart and profile versions, active constraints, and details including item prices, total and ETA. A new preview supersedes the previous preview for the cart, including when it came from REST. No order or approval is created.
 
 ### place_order
 Input `confirmation_id:string`, optional `approve_budget_override:boolean=false, approve_high_value:boolean=false`.
-Return Order only on valid unexpired unused preview and policy. Ordinary call can succeed with valid preview as specified by brief. For default-budget excess require explicit acknowledgement flag for exact preview. For >₹2,000 require an additional approval round: first eligible place attempt without high-value flag returns HIGH_VALUE_APPROVAL_REQUIRED, records challenge on quote, no order; second call with flag only after challenge and human confirmation. Reject pre-supplied high-value flag before challenge. Genie backend records direct user approval before any actual tool call; it may deliberately obtain challenge after first approval, then pause for second direct approval. External MCP caller is responsible for displaying quote and obtaining human consent. A bearer plus flag cannot cryptographically prove human approval; document as protocol limitation. Never let flags override explicit request cap, diet/allergens, closed restaurant or stale preview. Consumed IDs return CONFIRMATION_USED and no new order; order ID on safe owner retry may be included in error details.
+An ordinary call with a valid MCP preview is protocol-level authorization. When the quote flags a default-budget excess, the first call must include `approve_budget_override: true`. Above ₹2,000 the first otherwise valid call with the high-value flag omitted or false returns the structured `HIGH_VALUE_APPROVAL_REQUIRED` tool error and records the initial acknowledgment. The cart and order history stay intact. After obtaining separate client-side approval, call again with the same ID and `approve_high_value: true`. The recorded budget acknowledgment carries forward. A premature high-value flag fails without recording consent. The hard budget or ETA cap and all other policies always apply. Replays return `CONFIRMATION_USED` without an order payload.
+
+The external client must present the full quote and obtain direct human approval. Bearer requests and flags provide protocol evidence only. P04 Genie must keep evidence of direct user approval in application-owned state before letting a model invoke placement.
 
 ### track_order
 Input `order_id:string`. Return Order, materialize due lifecycle steps, own user only, 404-like NOT_FOUND for foreign IDs. Optional Genie designation “latest order” resolved from authenticated context/history, not guessed UUID.
@@ -86,20 +94,22 @@ Input `order_id:string`. Return Order, materialize due lifecycle steps, own user
 ### cancel_order
 Input `order_id:string`. Return Order with CANCELLED if still PLACED/ACCEPTED, or existing cancellation idempotent response. PREPARING and later returns ORDER_NOT_CANCELLABLE. No real refund.
 
-P02 delivers reusable quote, consent, placement, tracking and cancellation domain services and the [direct-client REST API](p02-api.md). The P03 adapter will translate the tool flags and high-value challenge to those operations under its MCP consent contract. P02 REST uses a successful intermediate response for the first high-value acknowledgment and a separate consent endpoint. The documented MCP tool names and arguments remain the P03 target.
+Both adapters reuse quote locking, policy and consent checks, and atomic placement. MCP IDs begin `tg_mcp_confirm_`. REST confirmations have their existing opaque prefix and still require explicit approval through their own endpoint. The full token is hashed, so changing the prefix cannot translate an ID. [Direct-client REST flow](p02-api.md#confirmation-and-authorization)
 
 ## 5. Extension tools for multi-turn
-Add without renaming/removing required eight (unless evaluator explicitly forbids extras; if so document compatibility strategy before P03). 
+These four extensions are discoverable alongside the mandatory eight.
 - `update_cart_item(dish_id, quantity, expected_version?)`: absolute quantity 1..50, use remove tool for zero. Returns Cart; full revalidation.
 - `remove_from_cart(dish_id, expected_version?)`: removes existing line, returns Cart; clears restaurant on empty; invalidates preview.
 - `replace_cart_item(old_dish_id, new_dish_id, quantity?, expected_version?)`: atomic same-restaurant swap; existing quantity default; validate proposed basket, rollback if invalid.
 - `clear_cart(expected_version?)`: only on explicit user intent in Genie; returns Cart, clears active constraints only after direct authorized reset. External client responsible for consent. 
-Server-side request constraint management for Genie: direct user message ingestion validates and sets tighter context before tool use; relax only with direct explicit human revision, invalidate preview. External MCP uses stricter filter/add parameters; cannot add tool solely to weaken hard constraints. Document all extensions and compatibility; no UI-only edit shortcut.
+
+Update and replace also accept the optional tightening arguments from `add_to_cart`. Cart writes use an optional `expected_version` to reject stale clients. `clear_cart` is the only explicit reset exposed by MCP. P04 will own any further conversation-based constraint changes.
 
 ## 6. Stable error vocabulary
 | Code | Meaning |
 |---|---|
 | UNAUTHENTICATED / FORBIDDEN | invalid credentials/scope |
+| SESSION_UNSUPPORTED | HTTP 400 for an incoming MCP session ID |
 | NOT_FOUND | missing or foreign resource |
 | VALIDATION_ERROR | malformed args or unsupported enums |
 | DIET_VIOLATION / ALLERGEN_CONFLICT | incompatible item |
@@ -111,8 +121,10 @@ Server-side request constraint management for Genie: direct user message ingesti
 | BUDGET_APPROVAL_REQUIRED / HIGH_VALUE_APPROVAL_REQUIRED | preview requires explicit exception/challenge |
 | CONFIRMATION_INVALID / CONFIRMATION_EXPIRED / CONFIRMATION_STALE / CONFIRMATION_USED | re-preview or check existing order |
 | ORDER_NOT_CANCELLABLE | terminal/late status |
-| RATE_LIMITED / SERVICE_UNAVAILABLE | actionable retry, no secret |
+| RATE_LIMITED / SERVICE_UNAVAILABLE | request limit or transient dependency failure |
+| INTERNAL_ERROR | unexpected server failure with a trace ID for log correlation |
 Never expose stack traces, raw SQL, foreign data or tokens.
 
-## 7. Contract walkthrough (illustrative, not measured)
-Acquire token, initialize MCP client, list tools, call search_restaurants with price/ETA/diet filters, get_menu on returned restaurant_id, add_to_cart using actual dish_id, view_cart, preview_order, display quote to human, receive affirmative, place_order with returned confirmation_id, track_order. For >₹2,000 show challenge and ask again. Use two tokens to verify foreign cart/order ownership and stale/replayed confirmation rejection. Record tested client/version and public URL in README after execution.
+## 7. Verification
+
+Use the [local and external-client walkthrough](p03-mcp.md) and the [P03 phase report](p03-report.md). Public-origin verification remains open.

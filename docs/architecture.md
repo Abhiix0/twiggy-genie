@@ -85,6 +85,8 @@ ARCHITECTURE.md
 
 Dependency direction: API/MCP adapters → services → repositories/domain → database. No REST self-calls from MCP; Genie uses a real MCP client. Initialize MCP lifespan exactly once under app lifespan; avoid /mcp/mcp path or redirects; validate `initialize`, `tools/list`, `tools/call` with bearer and correct content negotiation through actual deployed proxy. Install an Origin allowlist for browser-originated MCP requests and verify SDK behavior; allow non-browser client requests without Origin, reject untrusted present Origin.
 
+P03 serves stateless Streamable HTTP at exact `/mcp` using the official SDK's low-level server. A request-local principal from shared bearer verification reaches each typed handler, which uses a transaction and the same P01/P02 services as REST. The parent lifespan owns the SDK session manager. No database schema change is required. [MCP contract](mcp-contract.md) · [Client and deployment verification](p03-mcp.md)
+
 ## 5. REST surface
 All endpoints under /api except /mcp and /healthz. JSON, stable snake_case; strict schema, unknown properties rejected where appropriate. Bearer web JWT or scoped token depending on endpoint. No user_id inputs. Use same domain types as MCP.
 | Method / path | Purpose |
