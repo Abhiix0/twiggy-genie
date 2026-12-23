@@ -14,9 +14,10 @@ from twiggy.db import create_database_engine, database_is_ready
 from twiggy.dev_mcp import make_dev_mcp_route
 from twiggy.errors import DomainError
 from twiggy.identity import EvalRateLimit, SupabaseVerifier
+from twiggy.order_clock import Clock, database_now
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, order_clock: Clock = database_now) -> FastAPI:
     settings = settings if settings is not None else Settings()
     engine = create_database_engine(settings)
     dev_mcp = make_dev_mcp_route(settings) if settings.enable_dev_mcp else None
@@ -47,6 +48,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.eval_token_ttl = settings.eval_token_ttl
     app.state.eval_rate_limit = EvalRateLimit(settings.eval_tokens_per_minute)
+    app.state.checkout_confirmation_ttl = settings.checkout_confirmation_ttl_seconds
+    app.state.sim_speed_factor = settings.sim_speed_factor
+    app.state.order_clock = order_clock
 
     @app.exception_handler(DomainError)
     async def handle_domain_error(_: Request, error: DomainError) -> JSONResponse:

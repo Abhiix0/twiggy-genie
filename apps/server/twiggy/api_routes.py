@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Engine
@@ -7,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from twiggy import cart, profiles
 from twiggy.catalogue.discovery import get_menu, search_restaurants
+from twiggy.checkout import preview_order, record_consent
 from twiggy.errors import DomainError
 from twiggy.identity import (
     EvalRateLimit,
@@ -15,6 +17,18 @@ from twiggy.identity import (
     issue_eval_token,
     resolve_principal,
 )
+from twiggy.order_clock import Clock
+from twiggy.order_lifecycle import cancel_order, list_orders, track_order
+from twiggy.order_schemas import (
+    ConsentInput,
+    ConsentResult,
+    OrderFilters,
+    OrderView,
+    PlacementInput,
+    Preview,
+    PreviewInput,
+)
+from twiggy.orders import place_order
 from twiggy.schemas import (
     AddItem,
     CartView,
@@ -120,3 +134,63 @@ def clear_cart(
     session: Database, owner: Owner, expected_version: ExpectedVersion = None
 ) -> CartView:
     return cart.clear_cart(session, owner.user_id, expected_version)
+
+
+def checkout_clock(request: Request) -> Clock:
+    clock: Clock = request.app.state.order_clock
+    return clock
+
+
+CheckoutClock = Annotated[Clock, Depends(checkout_clock)]
+
+
+@router.post("/cart/preview")
+def preview(
+    request: Request,
+    session: Database,
+    owner: Owner,
+    clock: CheckoutClock,
+    data: PreviewInput | None = None,
+) -> Preview:
+    ttl: int = request.app.state.checkout_confirmation_ttl
+    return preview_order(
+        session,
+        owner.user_id,
+        data.expected_version if data else None,
+        ttl_seconds=ttl,
+        clock=clock,
+    )
+
+
+@router.post("/cart/confirm")
+def confirm(
+    data: ConsentInput, session: Database, owner: Owner, clock: CheckoutClock
+) -> ConsentResult:
+    return record_consent(session, owner.user_id, data, clock=clock)
+
+
+@router.post("/orders", status_code=201)
+def create_order(
+    data: PlacementInput, request: Request, session: Database, owner: Owner, clock: CheckoutClock
+) -> OrderView:
+    speed: int = request.app.state.sim_speed_factor
+    return place_order(
+        session, owner.user_id, data.confirmation_id, speed_factor=speed, clock=clock
+    )
+
+
+@router.get("/orders")
+def order_history(
+    session: Database, owner: Owner, clock: CheckoutClock, filters: Annotated[OrderFilters, Query()]
+) -> Page[OrderView]:
+    return list_orders(session, owner.user_id, filters, clock=clock)
+
+
+@router.get("/orders/{id}")
+def order_detail(id: UUID, session: Database, owner: Owner, clock: CheckoutClock) -> OrderView:
+    return track_order(session, owner.user_id, id, clock=clock)
+
+
+@router.post("/orders/{id}/cancel")
+def cancel(id: UUID, session: Database, owner: Owner, clock: CheckoutClock) -> OrderView:
+    return cancel_order(session, owner.user_id, id, clock=clock)

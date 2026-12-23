@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     supabase_audience: str = Field(default="authenticated", min_length=1, max_length=100)
     eval_token_ttl: int = Field(default=86_400, ge=60, le=604_800)
     eval_tokens_per_minute: int = Field(default=180, ge=40, le=1000)
+    checkout_confirmation_ttl_seconds: int = Field(default=300, ge=1, le=3600)
+    sim_speed_factor: int = Field(default=60, ge=1, le=3600)
 
     @field_validator("supabase_url")
     @classmethod
