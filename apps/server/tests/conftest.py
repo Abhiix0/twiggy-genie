@@ -20,16 +20,16 @@ TEST_PROJECT = "https://fixture-project.example.invalid"
 
 
 @pytest.fixture(scope="session")
-def database_url() -> str:
+def database_url() -> SecretStr:
     value = os.environ.get("P01_TEST_DATABASE_URL")
     if not value:
         pytest.skip("P01_TEST_DATABASE_URL is required for commerce integration")
-    return value
+    return SecretStr(value)
 
 
 @pytest.fixture(scope="session")
-def db(database_url: str) -> Iterator[Engine]:
-    engine = create_database_engine(Settings(database_url=SecretStr(database_url)))
+def db(database_url: SecretStr) -> Iterator[Engine]:
+    engine = create_database_engine(Settings(database_url=database_url))
     assert engine is not None
     try:
         assert database_is_ready(engine), "Apply the P01 migration and seed the isolated database"
@@ -68,11 +68,11 @@ def signer() -> FixtureSigner:
 
 
 @pytest.fixture
-def app(database_url: str, signer: FixtureSigner, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+def app(database_url: SecretStr, signer: FixtureSigner, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     app = create_app(
         Settings(
             app_env="test",
-            database_url=SecretStr(database_url),
+            database_url=database_url,
             enable_dev_mcp=False,
             supabase_url=TEST_PROJECT,
         )

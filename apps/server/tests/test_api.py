@@ -39,10 +39,10 @@ def test_invalid_database_url_is_redacted() -> None:
 
 
 def test_readiness_checks_postgresql_revision() -> None:
-    connection = os.environ.get("P00_TEST_DATABASE_URL")
+    connection = SecretStr(os.environ.get("P00_TEST_DATABASE_URL", ""))
     if not connection:
         pytest.skip("P00_TEST_DATABASE_URL is required for PostgreSQL readiness integration")
-    settings = Settings(app_env="test", database_url=SecretStr(connection), enable_dev_mcp=False)
+    settings = Settings(app_env="test", database_url=connection, enable_dev_mcp=False)
     with TestClient(create_app(settings)) as client:
         response = client.get("/api/ready")
         assert response.status_code == 200
