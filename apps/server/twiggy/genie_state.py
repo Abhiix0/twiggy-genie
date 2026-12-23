@@ -52,6 +52,7 @@ class ConversationState(BaseModel):
     approval_outcome: str | None = None
     last_order_id: UUID | None = None
     cart_uncertain: bool = False
+    order_uncertain: UUID | None = None
     recommendations: list[dict[str, object]] = Field(default_factory=list)
     cuisine: Cuisine | None = None
     min_spice: int | None = None

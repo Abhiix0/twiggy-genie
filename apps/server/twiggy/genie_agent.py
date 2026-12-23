@@ -1,0 +1,748 @@
+import asyncio
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from time import monotonic
+from typing import Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, SecretStr
+
+from twiggy.config import Settings
+from twiggy.errors import DomainError
+from twiggy.genie_mcp import EDITS, McpBridge, connect, validated_arguments
+from twiggy.genie_policy import (
+    SYSTEM,
+    apply_text_constraints,
+    apply_tool_constraints,
+    check_quote,
+    intent_for,
+    mentioned_order,
+    text_approval,
+)
+from twiggy.genie_provider import Payload, Provider, ProviderReply
+from twiggy.genie_state import (
+    Action,
+    ActiveTurn,
+    Approval,
+    Pending,
+    PublicPreview,
+    Store,
+    TraceView,
+    redact,
+)
+from twiggy.order_schemas import Preview
+
+logger = logging.getLogger(__name__)
+type EventName = Literal[
+    "text_delta",
+    "tool_started",
+    "tool_completed",
+    "recommendations",
+    "cart_updated",
+    "clarification_required",
+    "confirmation_required",
+    "order_placed",
+    "order_status",
+    "error",
+    "done",
+]
+type Write = Callable[..., Awaitable[object]]
+
+
+class Event(BaseModel):
+    type: EventName
+    seq: int
+    trace_id: UUID
+    conversation_id: UUID
+    turn_id: UUID
+    payload: Payload
+
+
+@dataclass
+class Metrics:
+    start: float = field(default_factory=monotonic)
+    first_ms: int | None = None
+    provider_requests: int = 0
+    tool_calls: int = 0
+    usage_responses: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    safety: list[str] = field(default_factory=list)
+
+    def usage(self, reply: ProviderReply) -> None:
+        if reply.usage:
+            self.usage_responses += 1
+            self.input_tokens += reply.usage.prompt_tokens
+            self.output_tokens += reply.usage.completion_tokens
+
+    def finish(
+        self,
+        model: str | None,
+        provider_name: str | None,
+        outcome: str,
+        trace_id: UUID,
+    ) -> Payload:
+        complete = 0 < self.provider_requests == self.usage_responses
+        cost = None
+        if complete and model == "openai/gpt-oss-20b":
+            # The list price estimates the uncached cost when cache detail is unavailable.
+            cost = round((self.input_tokens * 0.17 + self.output_tokens * 0.36) / 1_000_000, 8)
+        return {
+            "trace_id": str(trace_id),
+            "model": model,
+            "provider": provider_name,
+            "provider_requests": self.provider_requests,
+            "tool_calls": self.tool_calls,
+            "first_event_ms": self.first_ms,
+            "duration_ms": round((monotonic() - self.start) * 1000),
+            "prompt_tokens": self.input_tokens if self.usage_responses else None,
+            "completion_tokens": self.output_tokens if self.usage_responses else None,
+            "usage_responses": self.usage_responses,
+            "usage_complete": complete,
+            "estimated_uncached_usd": cost,
+            "outcome": outcome,
+            "safety": self.safety,
+        }
+
+
+def dish_projection(dish: Payload) -> Payload:
+    fields = (
+        "dish_id",
+        "restaurant_id",
+        "name",
+        "price_paise",
+        "allergens",
+        "veg_type",
+        "jain_friendly",
+        "spice_level",
+        "eta_minutes",
+        "rating",
+        "available",
+    )
+    return {
+        key: redact(dish[key]) if isinstance(dish[key], str) else dish[key]
+        for key in fields
+        if key in dish
+    }
+
+
+def recommendations(name: str, data: Payload) -> list[Payload]:
+    if name == "get_menu":
+        restaurant = data["restaurant"]
+        restaurants = [(restaurant, data["menu"]["items"][:5])]
+    else:
+        restaurants = [
+            (restaurant, restaurant["matching_dishes"][:2]) for restaurant in data["items"][:3]
+        ]
+    return [
+        {**dish_projection(dish), "restaurant_name": redact(restaurant["name"])}
+        for restaurant, dishes in restaurants
+        if restaurant["is_open"]
+        for dish in dishes
+        if dish["available"]
+    ]
+
+
+def private_order_projection(order: Payload) -> Payload:
+    # This projection is suitable for user-visible status and drops delivery coordinates/address.
+    return {key: value for key, value in order.items() if key != "delivery_address"}
+
+
+class Runner:
+    def __init__(
+        self,
+        settings: Settings,
+        provider: Provider | None,
+        store: Store,
+        turn: ActiveTurn,
+        token: str,
+        write: Write,
+        queue: asyncio.Queue[Event | None],
+    ) -> None:
+        self.settings, self.provider, self.store, self.turn = settings, provider, store, turn
+        self.token, self.write, self.queue = token, write, queue
+        self.trace_id, self.seq = uuid4(), 0
+        self.metrics = Metrics()
+        self.summary = ""
+        self.final_dishes: list[Payload] = []
+        self.cart: Payload = {}
+        self.preview_sent = asyncio.Event()
+
+    def emit(self, name: EventName, payload: Payload) -> None:
+        self.seq += 1
+        if self.metrics.first_ms is None and name not in {"tool_started", "tool_completed", "done"}:
+            self.metrics.first_ms = round((monotonic() - self.metrics.start) * 1000)
+        self.queue.put_nowait(
+            Event(
+                type=name,
+                seq=self.seq,
+                trace_id=self.trace_id,
+                turn_id=self.turn.id,
+                conversation_id=self.turn.conversation_id,
+                payload=payload,
+            )
+        )
+
+    def say(self, text: str) -> None:
+        self.summary = redact(text)
+        self.emit("text_delta", {"delta": self.summary})
+
+    def clarify(self, question: str) -> None:
+        self.turn.state.clarification = question
+        self.emit("clarification_required", {"question": question})
+        self.say(question)
+
+    async def checkpoint(self) -> None:
+        await self.write(self.store.checkpoint, self.turn)
+
+    async def tool(self, bridge: McpBridge, name: str, args: Payload) -> Payload:
+        if self.metrics.tool_calls >= self.settings.genie_tool_calls:
+            raise DomainError(409, "TOOL_LIMIT", "This turn reached its commerce call limit.")
+        args = validated_arguments(name, args)
+        if name in EDITS:
+            self.turn.state.cart_uncertain = True
+            await self.checkpoint()
+        self.metrics.tool_calls += 1
+        index, start, outcome = self.metrics.tool_calls, monotonic(), "ok"
+        self.emit("tool_started", {"call_id": index, "name": name})
+        try:
+            data = await bridge.call(name, args)
+            if name in EDITS:
+                self.turn.state.cart_uncertain = False
+                self.cart = data
+                await self.checkpoint()
+                self.emit("cart_updated", data)
+            return data
+        except DomainError as error:
+            outcome = error.code
+            if name in EDITS and error.code != "WRITE_UNCERTAIN":
+                self.turn.state.cart_uncertain = False
+                await self.checkpoint()
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            elapsed = round((monotonic() - start) * 1000)
+            await self.write(
+                self.store.trace,
+                self.turn,
+                TraceView(
+                    sequence=index,
+                    name=name,
+                    duration_ms=elapsed,
+                    outcome=outcome,
+                ),
+            )
+            self.emit(
+                "tool_completed",
+                {
+                    "call_id": index,
+                    "name": name,
+                    "duration_ms": elapsed,
+                    "ok": outcome == "ok",
+                    "safe_summary": outcome,
+                },
+            )
+
+    async def show_preview(self, pending: Pending) -> None:
+        pending.presented = False
+        self.preview_sent.clear()
+        await self.checkpoint()
+        self.emit("confirmation_required", pending.display.model_dump(mode="json"))
+        self.say(
+            {
+                "ordinary": "Review this exact quote. Say yes or approve it to place the order.",
+                "budget": "Your default budget is exceeded. Say “approve budget” to authorize it.",
+                "high_value": "Above ₹2,000 needs a second approval. Say “approve high value”.",
+                "placing": "Checking placement.",
+                "uncertain": "Checking the outcome of the previous placement.",
+            }[pending.display.stage]
+        )
+        await self.preview_sent.wait()
+        pending.presented = True
+        await self.checkpoint()
+
+    async def preview(self, bridge: McpBridge) -> None:
+        quote = await self.tool(bridge, "preview_order", {"expected_version": self.cart["version"]})
+        check_quote(quote, self.turn.state.constraints)
+        preview = Preview.model_validate(quote)
+        pending = Pending(
+            display=PublicPreview(
+                preview_id=uuid4(),
+                stage="ordinary",
+                expires_at=preview.expires_at,
+                quote=preview,
+            ),
+            credential=SecretStr(preview.confirmation_id),
+        )
+        self.turn.state.pending = pending
+        self.turn.state.approval_outcome = "awaiting_approval"
+        await self.show_preview(pending)
+
+    def invalidate(self, outcome: str) -> None:
+        self.turn.state.pending = None
+        self.turn.state.approval_outcome = outcome
+        self.metrics.safety.append(outcome)
+
+    async def process_approval(
+        self,
+        bridge: McpBridge,
+        pending: Pending,
+        action: Action,
+        approval: Approval | None,
+    ) -> None:
+        stage = pending.display.stage
+        if approval and approval.preview_id != pending.display.preview_id:
+            raise DomainError(
+                409, "APPROVAL_MISMATCH", "That action refers to a different preview."
+            )
+        if action == "reject":
+            self.invalidate("rejected")
+            self.say("I dismissed the preview. Your cart is unchanged.")
+            return
+        if pending.display.expires_at <= datetime.now(UTC):
+            self.invalidate("expired")
+            raise DomainError(
+                409, "CONFIRMATION_EXPIRED", "This quote expired. Ask for a new preview."
+            )
+        if stage not in {"ordinary", "budget", "high_value"}:
+            raise DomainError(
+                409, "APPROVAL_MISMATCH", "This quote is no longer awaiting approval."
+            )
+        if not pending.presented:
+            self.invalidate("invalidated")
+            raise DomainError(
+                409, "PREVIEW_NOT_PRESENTED", "Ask for a new preview before approving."
+            )
+        expected = {
+            "ordinary": "approve",
+            "budget": "approve_budget",
+            "high_value": "approve_high_value",
+        }
+        if action != expected[stage]:
+            raise DomainError(
+                409, "APPROVAL_MISMATCH", "Use the acknowledgment for the current step."
+            )
+        if self.cart["version"] != pending.display.quote.cart_version:
+            self.invalidate("invalidated")
+            raise DomainError(409, "CONFIRMATION_STALE", "The cart changed. Ask for a new preview.")
+        self.metrics.safety.append(f"approved_{stage}")
+        if stage == "ordinary" and pending.display.quote.requires_budget_override:
+            pending.display.stage = "budget"
+            await self.show_preview(pending)
+            return
+        if stage == "budget":
+            pending.budget_approved = True
+        pending.display.stage = "placing"
+        await self.checkpoint()
+        try:
+            placed = await self.tool(
+                bridge,
+                "place_order",
+                {
+                    "confirmation_id": pending.credential.get_secret_value(),
+                    "approve_budget_override": pending.budget_approved,
+                    "approve_high_value": stage == "high_value",
+                },
+            )
+        except DomainError as error:
+            if error.code == "HIGH_VALUE_APPROVAL_REQUIRED" and stage != "high_value":
+                pending.display.stage = "high_value"
+                await self.show_preview(pending)
+                return
+            if error.code in {"WRITE_UNCERTAIN", "CONFIRMATION_USED"}:
+                pending.display.stage = "uncertain"
+            else:
+                self.invalidate(
+                    "expired" if error.code == "CONFIRMATION_EXPIRED" else "invalidated"
+                )
+            raise
+        await self.record_order(placed)
+
+    async def record_order(self, order: Payload) -> None:
+        self.turn.state.last_order_id = UUID(order["order_id"])
+        self.turn.state.pending = None
+        self.turn.state.approval_outcome = "completed"
+        await self.checkpoint()
+        self.emit("order_placed", private_order_projection(order))
+        self.say(f"Your simulated order was placed. Current status is {order['status']}.")
+
+    async def recover_order(self, bridge: McpBridge, pending: Pending) -> None:
+        receipt = await self.write(self.store.placement_receipt, self.turn, pending)
+        if receipt is not None:
+            result = await self.tool(bridge, "track_order", {"order_id": str(receipt)})
+            await self.record_order(result)
+        elif pending.display.expires_at <= datetime.now(UTC):
+            self.invalidate("expired")
+            self.say(
+                "The quote expired without a recorded order. Review your cart before continuing."
+            )
+        else:
+            pending.display.stage = "uncertain"
+            self.say(
+                "I could not verify the earlier placement yet. Check history before trying again."
+            )
+
+    async def plan(
+        self, bridge: McpBridge, text: str, allowed: set[str], reference: str | None
+    ) -> None:
+        provider = self.provider
+        if provider is None:
+            raise DomainError(503, "PROVIDER_NOT_CONFIGURED", "Genie's model is not configured.")
+        definitions = await bridge.definitions(allowed)
+        context = json.dumps(
+            {
+                "active_constraints": self.turn.state.constraints.model_dump(mode="json"),
+                "cart": [
+                    {
+                        "dish_id": item["dish"]["dish_id"],
+                        "name": redact(item["dish"]["name"]),
+                        "quantity": item["quantity"],
+                    }
+                    for item in self.cart.get("items", [])[:12]
+                ],
+                "clarification": self.turn.state.clarification,
+                "recent_recommendations": self.turn.state.recommendations[:5],
+                "cuisine": self.turn.state.cuisine,
+                "min_spice_level": self.turn.state.min_spice,
+                "max_spice_level": self.turn.state.max_spice,
+            }
+        )
+        messages: list[Payload] = [{"role": "system", "content": SYSTEM}]
+        messages.extend(
+            {"role": role, "content": content[:400]} for role, content in self.turn.history[-8:]
+        )
+        messages.append(
+            {"role": "user", "content": f"Current application data: {context}\nRequest: {text}"}
+        )
+        self.turn.state.clarification = None
+        changed = False
+        read = False
+        missed_query = False
+        seen: set[str] = set()
+        for _ in range(self.settings.genie_provider_requests):
+            if (
+                len(json.dumps({"messages": messages, "tools": definitions}))
+                > self.settings.genie_context_chars
+            ):
+                raise DomainError(409, "CONTEXT_LIMIT", "The turn reached its context limit.")
+            self.metrics.provider_requests += 1
+            try:
+                async with asyncio.timeout(self.settings.genie_provider_seconds):
+                    reply = await provider.complete(messages, definitions)
+            except TimeoutError:
+                raise DomainError(
+                    504, "PROVIDER_TIMEOUT", "The model timed out. Try again."
+                ) from None
+            self.metrics.usage(reply)
+            calls = reply.message.tool_calls or []
+            if any(
+                redact(call.id) != call.id or redact(call.function.name) != call.function.name
+                for call in calls
+            ):
+                raise DomainError(422, "INVALID_TOOL_ARGUMENTS", "Tool metadata was invalid.")
+            if not calls:
+                if changed:
+                    self.say("I updated your cart. Review the items, total, and delivery estimate.")
+                elif self.final_dishes:
+                    if missed_query:
+                        self.say("No exact match was found. These alternatives fit your filters.")
+                    else:
+                        self.say(
+                            "These dishes match your filters. Check the listed allergens and ETA."
+                        )
+                elif read:
+                    self.say(
+                        "The catalogue returned no matching dishes. Try another cuisine or dish."
+                    )
+                else:
+                    self.clarify("Which dish or cuisine would you like?")
+                return
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            **c.model_dump(),
+                            "function": {
+                                "name": c.function.name,
+                                "arguments": redact(c.function.arguments),
+                            },
+                        }
+                        for c in calls
+                    ],
+                }
+            )
+            for call in calls:
+                name = call.function.name
+                try:
+                    if name not in allowed or name == "place_order" or call.id in seen:
+                        raise DomainError(
+                            422, "TOOL_NOT_ALLOWED", "That action is not authorized in this turn."
+                        )
+                    seen.add(call.id)
+                    try:
+                        raw = json.loads(redact(call.function.arguments))
+                    except ValueError:
+                        raise DomainError(
+                            422, "INVALID_TOOL_ARGUMENTS", "Tool arguments were invalid."
+                        ) from None
+                    if not isinstance(raw, dict):
+                        raise DomainError(
+                            422, "INVALID_TOOL_ARGUMENTS", "Tool arguments were invalid."
+                        )
+                    args = validated_arguments(name, raw)
+                    if name in EDITS:
+                        args["expected_version"] = self.cart["version"]
+                        target = "old_dish_id" if name == "replace_cart_item" else "dish_id"
+                        if reference and args.get(target) != reference:
+                            raise DomainError(
+                                422, "ITEM_REFERENCE_MISMATCH", "Choose the referenced cart item."
+                            )
+                        if changed:
+                            raise DomainError(
+                                422, "EDIT_LIMIT", "Only one cart edit is allowed per turn."
+                            )
+                        if name in {"add_to_cart", "replace_cart_item"}:
+                            candidate = args.get(
+                                "new_dish_id" if name == "replace_cart_item" else target
+                            )
+                            known = {
+                                item["dish_id"]
+                                for item in [*self.turn.state.recommendations, *self.final_dishes]
+                            } | {item["dish"]["dish_id"] for item in self.cart.get("items", [])}
+                            explicit = set(re.findall(r"\bD\d{4}\b", text))
+                            if candidate not in known | explicit:
+                                raise DomainError(
+                                    422,
+                                    "DISH_NOT_DISCOVERED",
+                                    "Look up the dish before editing the cart.",
+                                )
+                    args = apply_tool_constraints(name, args, self.turn.state.constraints)
+                    state = self.turn.state
+                    if name == "search_restaurants" and state.cuisine is not None:
+                        args["cuisine"] = state.cuisine
+                    if name in {"search_restaurants", "get_menu"}:
+                        if state.min_spice is not None:
+                            args["min_spice_level"] = max(
+                                state.min_spice, args.get("min_spice_level", 0)
+                            )
+                        if state.max_spice is not None:
+                            args["max_spice_level"] = min(
+                                state.max_spice, args.get("max_spice_level", 5)
+                            )
+                    result = await self.tool(bridge, name, args)
+                    if name in EDITS:
+                        changed = True
+                        data = {"version": result["version"], "total_paise": result["total_paise"]}
+                    elif name in {"search_restaurants", "get_menu"}:
+                        read = True
+                        matches = recommendations(name, result)
+                        missed_query |= bool(args.get("query") and not matches)
+                        if matches or not self.final_dishes:
+                            self.final_dishes = matches
+                            self.turn.state.recommendations = matches
+                        self.emit(
+                            "recommendations",
+                            {
+                                "items": matches,
+                                "alternatives": missed_query and bool(matches),
+                            },
+                        )
+                        data = {"items": matches}
+                    else:
+                        data = {
+                            "version": result["version"],
+                            "total_paise": result["total_paise"],
+                            "dish_ids": [item["dish"]["dish_id"] for item in result["items"]],
+                        }
+                except DomainError as error:
+                    if error.code in {"WRITE_UNCERTAIN", "TOOL_LIMIT", "MCP_UNAVAILABLE"}:
+                        raise
+                    self.metrics.safety.append(error.code)
+                    self.emit(
+                        "error", {"code": error.code, "message": error.message, "retryable": False}
+                    )
+                    data = {"error": error.code}
+                messages.append(
+                    {"role": "tool", "tool_call_id": call.id, "content": json.dumps(data)}
+                )
+        raise DomainError(409, "PROVIDER_LIMIT", "This turn reached its model request limit.")
+
+    async def dispatch(self, bridge: McpBridge, text: str, approval: Approval | None) -> None:
+        state = self.turn.state
+        self.cart = await self.tool(bridge, "view_cart", {})
+        pending = state.pending
+        if pending and pending.display.stage in {"placing", "uncertain"}:
+            await self.recover_order(bridge, pending)
+            return
+        if state.cart_uncertain:
+            state.cart_uncertain = False
+            await self.checkpoint()
+            self.emit("cart_updated", self.cart)
+            self.say(
+                "I refreshed the cart after the connection issue. Review it before the next edit."
+            )
+            return
+        if state.order_uncertain is not None:
+            order = await self.tool(bridge, "track_order", {"order_id": str(state.order_uncertain)})
+            state.order_uncertain = None
+            await self.checkpoint()
+            self.emit("order_status", private_order_projection(order))
+            self.say(
+                f"I checked the earlier request. The current order status is {order['status']}."
+            )
+            return
+        action = approval.action if approval else text_approval(text)
+        if action:
+            if pending is None:
+                raise DomainError(
+                    409, "APPROVAL_REQUIRED", "Ask for a checkout preview before approving."
+                )
+            await self.process_approval(bridge, pending, action, approval)
+            return
+        if pending is not None:
+            self.invalidate("invalidated")
+            await self.checkpoint()
+        address_request = (
+            r"\b(?:delivery address|change (?:my |the )?address|set (?:my |the )?address)\b"
+        )
+        if re.search(address_request, text, re.I):
+            self.say("Update your delivery address through your profile.")
+            return
+        question = apply_text_constraints(state, text)
+        if question:
+            self.clarify(question)
+            return
+        intent = intent_for(text)
+        if intent.clarification:
+            self.clarify(intent.clarification)
+            return
+        if intent.tools == {"preview_order"}:
+            await self.preview(bridge)
+            return
+        if intent.tools == {"view_cart"}:
+            self.emit("cart_updated", self.cart)
+            self.say("Here is the current cart.")
+            return
+        for name in ("track_order", "cancel_order"):
+            if intent.tools == {name}:
+                identity = mentioned_order(text, state.last_order_id)
+                if identity is None:
+                    self.clarify("Which order ID should I use?")
+                    return
+                if name == "cancel_order":
+                    state.order_uncertain = identity
+                    await self.checkpoint()
+                try:
+                    result = await self.tool(bridge, name, {"order_id": str(identity)})
+                except DomainError as error:
+                    if name == "cancel_order" and error.code != "WRITE_UNCERTAIN":
+                        state.order_uncertain = None
+                    raise
+                state.order_uncertain = None
+                state.last_order_id = UUID(result["order_id"])
+                self.emit("order_status", private_order_projection(result))
+                self.say(f"The current order status is {result['status']}.")
+                return
+        if intent.tools == {"clear_cart"}:
+            await self.tool(bridge, "clear_cart", {"expected_version": self.cart["version"]})
+            self.say("Your cart is empty.")
+            return
+        reference = None
+        if intent.referential:
+            items = self.cart["items"]
+            if intent.tools & EDITS == {"add_to_cart"} and re.search(r"\bfirst\b", text, re.I):
+                if state.recommendations:
+                    reference = str(state.recommendations[0]["dish_id"])
+            if len(items) != 1:
+                if reference is None:
+                    self.clarify(
+                        "Which dish should I change?" if items else "Which dish would you like?"
+                    )
+                    return
+            elif reference is None:
+                reference = items[0]["dish"]["dish_id"]
+                if "less spicy" in text.casefold():
+                    state.min_spice, state.max_spice = None, items[0]["dish"]["spice_level"] - 1
+                    if state.max_spice < 0:
+                        state.max_spice = 0
+                        self.say("That dish is already at the lowest listed spice level.")
+                        return
+        await self.plan(bridge, text, intent.tools, reference)
+
+    async def run(self, text: str, approval: Approval | None) -> None:
+        status = "completed"
+        try:
+            async with asyncio.timeout(self.settings.genie_turn_seconds):
+                async with connect(self.settings.genie_mcp_url, self.token) as client:
+                    await self.dispatch(
+                        McpBridge(client, self.settings.genie_tool_seconds), text, approval
+                    )
+        except asyncio.CancelledError:
+            status = "cancelled"
+            self.summary = (
+                "This turn was cancelled. Refresh the conversation to check the latest state."
+            )
+        except BaseExceptionGroup as group:
+            matched, rest = group.split(DomainError)
+            if rest or matched is None:
+                self.fail("TURN_FAILED", "Genie could not finish this turn.")
+            else:
+                error = matched.exceptions[0]
+                while isinstance(error, BaseExceptionGroup):
+                    error = error.exceptions[0]
+                assert isinstance(error, DomainError)
+                self.fail(error.code, error.message)
+            status = "failed"
+        except DomainError as error:
+            self.fail(error.code, error.message)
+            status = "failed"
+        except TimeoutError:
+            self.fail(
+                "TURN_TIMEOUT",
+                "Genie reached the turn timeout. Check the latest cart or order state.",
+            )
+            status = "failed"
+        except Exception:
+            self.fail("TURN_FAILED", "Genie could not finish this turn.")
+            status = "failed"
+        try:
+            await self.write(
+                self.store.finish,
+                self.turn,
+                status,
+                self.summary,
+                self.metrics.finish(
+                    self.provider.model if self.provider else None,
+                    type(self.provider).__name__ if self.provider else None,
+                    status,
+                    self.trace_id,
+                ),
+            )
+        except Exception:
+            logger.warning("Genie turn outcome could not be stored, trace_id=%s", self.trace_id)
+            self.fail("HISTORY_UNAVAILABLE", "Refresh history or the latest cart and order state.")
+            status = "failed"
+        finally:
+            self.emit("done", {"outcome": status, "final_message_id": f"{self.turn.id}:assistant"})
+            self.queue.put_nowait(None)
+
+    def fail(self, code: str, message: str) -> None:
+        self.metrics.safety.append(code)
+        self.emit(
+            "error",
+            {
+                "code": code,
+                "message": message,
+                "retryable": code
+                in {"MCP_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE"},
+            },
+        )
+        self.summary = message

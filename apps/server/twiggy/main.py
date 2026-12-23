@@ -1,8 +1,10 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from httpx2 import AsyncClient
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
@@ -12,13 +14,23 @@ from twiggy.api_routes import router
 from twiggy.config import Settings
 from twiggy.db import create_database_engine, database_is_ready
 from twiggy.errors import DomainError
+from twiggy.genie_api import Runtime
+from twiggy.genie_api import router as genie_router
+from twiggy.genie_provider import GroqProvider, Provider
 from twiggy.identity import EvalRateLimit, SupabaseVerifier
+from twiggy.mcp_smoke import validate_endpoint
 from twiggy.mcp_transport import make_mcp_route
 from twiggy.order_clock import Clock, database_now
 
 
-def create_app(settings: Settings | None = None, *, order_clock: Clock = database_now) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    order_clock: Clock = database_now,
+    genie_provider: Provider | None = None,
+) -> FastAPI:
     settings = settings if settings is not None else Settings()
+    validate_endpoint(settings.genie_mcp_url)
     engine = create_database_engine(settings)
     verifier = (
         SupabaseVerifier(settings.supabase_url, settings.supabase_audience)
@@ -28,11 +40,20 @@ def create_app(settings: Settings | None = None, *, order_clock: Clock = databas
     mcp, mcp_route = make_mcp_route(settings, engine, verifier, order_clock)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(running_app: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             if engine is not None:
                 stack.callback(engine.dispose)
             await stack.enter_async_context(mcp.session_manager.run())
+            provider = genie_provider
+            if provider is None and settings.groq_api_key is not None:
+                http = await stack.enter_async_context(AsyncClient(trust_env=False))
+                provider = GroqProvider(http, settings.groq_api_key, settings)
+            running_app.state.genie = Runtime(
+                settings,
+                provider,
+                asyncio.Semaphore(settings.genie_concurrency),
+            )
             yield
 
     app = FastAPI(
@@ -96,5 +117,6 @@ def create_app(settings: Settings | None = None, *, order_clock: Clock = databas
         return Health(status="ready")
 
     app.include_router(router)
+    app.include_router(genie_router)
     app.router.routes.append(mcp_route)
     return app
