@@ -1,9 +1,9 @@
 import re
 from pathlib import Path
-from typing import Literal, Self
+from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -21,10 +21,8 @@ class Settings(BaseSettings):
 
     app_env: Literal["development", "test", "production"] = "production"
     database_url: SecretStr | None = None
-    enable_dev_mcp: bool = False
-    dev_mcp_token: SecretStr | None = None
-    dev_mcp_allowed_origins: tuple[str, ...] = ()
-    dev_mcp_allowed_hosts: tuple[str, ...] = (
+    mcp_allowed_origins: tuple[str, ...] = ()
+    mcp_allowed_hosts: tuple[str, ...] = (
         "localhost",
         "localhost:*",
         "127.0.0.1",
@@ -70,7 +68,7 @@ class Settings(BaseSettings):
             )
         return value
 
-    @field_validator("dev_mcp_allowed_origins")
+    @field_validator("mcp_allowed_origins")
     @classmethod
     def verify_origins(cls, values: tuple[str, ...]) -> tuple[str, ...]:
         for origin in values:
@@ -84,7 +82,7 @@ class Settings(BaseSettings):
                 raise ValueError("MCP origins must be exact HTTP(S) origins")
         return values
 
-    @field_validator("dev_mcp_allowed_hosts")
+    @field_validator("mcp_allowed_hosts")
     @classmethod
     def verify_hosts(cls, values: tuple[str, ...]) -> tuple[str, ...]:
         if not values or any(
@@ -92,14 +90,3 @@ class Settings(BaseSettings):
         ):
             raise ValueError("MCP hosts must be explicit hostnames with optional ports")
         return values
-
-    @model_validator(mode="after")
-    def verify_dev_mcp(self) -> Self:
-        if self.enable_dev_mcp:
-            if self.app_env == "production":
-                raise ValueError("The P00 MCP transport is development/test only")
-            if self.dev_mcp_token is None or not re.fullmatch(
-                r"[A-Za-z0-9_-]{32,}", self.dev_mcp_token.get_secret_value()
-            ):
-                raise ValueError("The P00 MCP transport requires a random URL-safe token")
-        return self

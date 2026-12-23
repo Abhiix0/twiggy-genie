@@ -11,24 +11,28 @@ from twiggy.api import ErrorEnvelope, Health, error_response
 from twiggy.api_routes import router
 from twiggy.config import Settings
 from twiggy.db import create_database_engine, database_is_ready
-from twiggy.dev_mcp import make_dev_mcp_route
 from twiggy.errors import DomainError
 from twiggy.identity import EvalRateLimit, SupabaseVerifier
+from twiggy.mcp_transport import make_mcp_route
 from twiggy.order_clock import Clock, database_now
 
 
 def create_app(settings: Settings | None = None, *, order_clock: Clock = database_now) -> FastAPI:
     settings = settings if settings is not None else Settings()
     engine = create_database_engine(settings)
-    dev_mcp = make_dev_mcp_route(settings) if settings.enable_dev_mcp else None
+    verifier = (
+        SupabaseVerifier(settings.supabase_url, settings.supabase_audience)
+        if settings.supabase_url
+        else None
+    )
+    mcp, mcp_route = make_mcp_route(settings, engine, verifier, order_clock)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             if engine is not None:
                 stack.callback(engine.dispose)
-            if dev_mcp is not None:
-                await stack.enter_async_context(dev_mcp[0].session_manager.run())
+            await stack.enter_async_context(mcp.session_manager.run())
             yield
 
     app = FastAPI(
@@ -41,11 +45,7 @@ def create_app(settings: Settings | None = None, *, order_clock: Clock = databas
         openapi_url=None,
     )
     app.state.engine = engine
-    app.state.supabase_verifier = (
-        SupabaseVerifier(settings.supabase_url, settings.supabase_audience)
-        if settings.supabase_url
-        else None
-    )
+    app.state.supabase_verifier = verifier
     app.state.eval_token_ttl = settings.eval_token_ttl
     app.state.eval_rate_limit = EvalRateLimit(settings.eval_tokens_per_minute)
     app.state.checkout_confirmation_ttl = settings.checkout_confirmation_ttl_seconds
@@ -96,6 +96,5 @@ def create_app(settings: Settings | None = None, *, order_clock: Clock = databas
         return Health(status="ready")
 
     app.include_router(router)
-    if dev_mcp is not None:
-        app.router.routes.append(dev_mcp[1])
+    app.router.routes.append(mcp_route)
     return app
