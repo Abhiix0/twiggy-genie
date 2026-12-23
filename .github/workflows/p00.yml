@@ -1,4 +1,4 @@
-name: P00 checks
+name: Foundation and commerce checks
 
 on: [push, pull_request]
 
@@ -17,15 +17,16 @@ jobs:
         env:
           POSTGRES_USER: twiggy
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: twiggy_p00
+          POSTGRES_DB: twiggy_p01
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U twiggy -d twiggy_p00"
+          --health-cmd "pg_isready -U twiggy -d twiggy_p01"
           --health-interval 2s --health-timeout 3s --health-retries 15
     env:
-      DATABASE_URL: postgresql+psycopg://twiggy:postgres@127.0.0.1:5432/twiggy_p00
-      P00_TEST_DATABASE_URL: postgresql+psycopg://twiggy:postgres@127.0.0.1:5432/twiggy_p00
+      DATABASE_URL: postgresql+psycopg://twiggy:postgres@127.0.0.1:5432/twiggy_p01
+      P00_TEST_DATABASE_URL: postgresql+psycopg://twiggy:postgres@127.0.0.1:5432/twiggy_p01
+      P01_TEST_DATABASE_URL: postgresql+psycopg://twiggy:postgres@127.0.0.1:5432/twiggy_p01
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -44,12 +45,17 @@ jobs:
           uv run --locked alembic downgrade base
           uv run --locked alembic upgrade head
           uv run --locked alembic current
-      - run: uv run --locked pytest
+          uv run --locked alembic check
       - name: Audit source before seeding
         working-directory: .
         run: |
           python scripts/audit_dataset.py
           python -m unittest discover -s scripts/tests -v
+      - name: Seed catalogue and verify rerun
+        run: |
+          uv run --locked python -m twiggy.catalogue.seed
+          uv run --locked python -m twiggy.catalogue.seed
+      - run: uv run --locked pytest
 
   web:
     runs-on: ubuntu-latest
