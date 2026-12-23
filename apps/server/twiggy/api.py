@@ -22,7 +22,16 @@ class ErrorEnvelope(BaseModel):
 
 
 def error_response(
-    status: int, code: str, message: str, headers: Mapping[str, str] | None = None
+    status: int,
+    code: str,
+    message: str,
+    headers: Mapping[str, str] | None = None,
+    *,
+    details: dict[str, str] | None = None,
 ) -> JSONResponse:
-    body = ErrorEnvelope(error=ErrorDetail(code=code, message=message))
-    return JSONResponse(body.model_dump(), status_code=status, headers=headers)
+    body = ErrorEnvelope(error=ErrorDetail(code=code, message=message, details=details or {}))
+    return JSONResponse(
+        body.model_dump(),
+        status_code=status,
+        headers={"Cache-Control": "no-store", **(headers or {})},
+    )
