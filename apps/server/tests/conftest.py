@@ -73,7 +73,6 @@ def app(database_url: SecretStr, signer: FixtureSigner, monkeypatch: pytest.Monk
         Settings(
             app_env="test",
             database_url=database_url,
-            enable_dev_mcp=False,
             supabase_url=TEST_PROJECT,
         )
     )

@@ -11,13 +11,13 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 from fastapi import FastAPI
+from live_http import live_server
 from pydantic import SecretStr
 from sqlalchemy import ColumnElement, Engine, Row, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
 from test_commerce import dish, evaluator, headers, owner_token, state
-from test_dev_mcp import live_server
 
 from twiggy import orders
 from twiggy.cart import persist
@@ -47,7 +47,6 @@ def make_app(database_url: SecretStr, clock: ManualClock, speed: int = 60) -> Fa
         Settings(
             app_env="test",
             database_url=database_url,
-            enable_dev_mcp=False,
             checkout_confirmation_ttl_seconds=300,
             sim_speed_factor=speed,
         ),

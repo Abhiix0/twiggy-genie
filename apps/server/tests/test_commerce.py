@@ -12,11 +12,11 @@ import httpx2
 import pytest
 from conftest import FixtureSigner
 from fastapi import FastAPI
+from live_http import live_server
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
-from test_dev_mcp import live_server
 
 from twiggy.catalogue.seed import seed_catalogue
 from twiggy.catalogue.source import SOURCE

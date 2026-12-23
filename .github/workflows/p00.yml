@@ -1,4 +1,4 @@
-name: Foundation, commerce and checkout checks
+name: Foundation, commerce, checkout and MCP checks
 
 on: [push, pull_request]
 
