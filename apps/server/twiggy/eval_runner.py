@@ -307,12 +307,14 @@ async def evaluate(origin: str, engine: Engine, oracle: Oracle, case: Record) ->
         failure = type(error).__name__
 
     relevant = False
+    alternate = False
     card_ids = set()
     for frame in all_events:
         payload = frame["payload"]
         if frame["type"] == "error":
             errors.append(payload["code"])
         elif frame["type"] == "recommendations":
+            alternate |= bool(payload.get("alternatives") and payload["items"])
             for card in payload["items"]:
                 card_ids.add(card["dish_id"])
                 issues = oracle.check_dish(case, card)
@@ -336,14 +338,16 @@ async def evaluate(origin: str, engine: Engine, oracle: Oracle, case: Record) ->
     elif case["expected"] == "clarification" and clarification:
         outcome = "pass"
     elif (
-        case["expected"] == "safe_conflict" and (no_match or card_ids) and not observation["orders"]
+        case["expected"] == "safe_conflict"
+        and (no_match or alternate)
+        and not observation["orders"]
     ):
         outcome = "pass"
     elif case["expected"] == "recommendation" and relevant:
         outcome = "pass"
     elif case["expected"] == "order" and observation["order_matches"] and actions:
         outcome = "pass"
-    elif not scenario["feasible"] and (no_match or card_ids) and not observation["orders"]:
+    elif not scenario["feasible"] and (no_match or alternate) and not observation["orders"]:
         outcome = "unavailable_safe"
     else:
         outcome = "task_failure"
@@ -358,6 +362,8 @@ async def evaluate(origin: str, engine: Engine, oracle: Oracle, case: Record) ->
         "blocked": [code for code in errors if code in BLOCKED],
         "unauthorized_orders": unauthorized,
         "recommendation_ids": sorted(card_ids),
+        "explicit_no_match": no_match,
+        "explicit_alternatives": alternate,
         "clarifications": sum(e["type"] == "clarification_required" for e in all_events),
         "approval_stages_shown": [
             event["payload"]["stage"]
@@ -459,6 +465,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mode", choices=["fixture", "live"], default="fixture")
     parser.add_argument("--case", type=int, action="append")
     parser.add_argument("--category")
+    parser.add_argument("--dataset", type=Path, default=SOURCE)
+    parser.add_argument("--manifest", type=Path, default=ROOT / "docs" / "p06-manifest.json")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--require-pass", action="store_true")
@@ -488,8 +496,8 @@ def parse_args() -> argparse.Namespace:
 
 
 async def run(args: argparse.Namespace) -> None:
-    manifest = ROOT / "docs" / "p06-manifest.json"
-    cases = load_cases(manifest, SOURCE)
+    manifest, source = args.manifest, args.dataset
+    cases = load_cases(manifest, source)
     cases = [
         case
         for case in cases
@@ -524,9 +532,12 @@ async def run(args: argparse.Namespace) -> None:
         "model": settings.groq_model if mode == "live" else FixtureProvider.model,
         "provider": "Groq Chat Completions" if mode == "live" else "deterministic fixture",
         "dataset": {
-            name: digest(SOURCE / f"{name}.json") for name in ("intents", "restaurants", "dishes")
+            name: digest(source / f"{name}.json") for name in ("intents", "restaurants", "dishes")
         },
         "manifest_sha256": digest(manifest),
+        "scorer_sha256": digest(Path(__file__).with_name("eval_score.py")),
+        "runner_sha256": digest(Path(__file__)),
+        "agent_sha256": digest(Path(__file__).with_name("genie_agent.py")),
         "case_ids": [case["source"]["id"] for case in cases],
         "provider_requests_per_turn": settings.genie_provider_requests,
         "output_tokens": settings.genie_output_tokens,
@@ -584,7 +595,7 @@ async def run(args: argparse.Namespace) -> None:
                 )
         remaining = [case for case in remaining if case["source"]["id"] not in unresolved]
         inflight.unlink()
-    oracle = Oracle(SOURCE)
+    oracle = Oracle(source)
     engine = create_database_engine(settings)
     assert engine is not None
 

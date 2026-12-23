@@ -63,7 +63,12 @@ class BudgetedProvider:
             identity = uuid4().hex
             self.append({"id": identity, "usd": str(reservation), "kind": "reservation"})
             self.last_call = monotonic()
-            reply = await self.inner.complete(messages, tools)
+            try:
+                reply = await self.inner.complete(messages, tools)
+            except DomainError as error:
+                if error.code == "PROVIDER_UNAVAILABLE" and "HTTP 429" in error.message:
+                    self.exhausted = True
+                raise
             if reply.usage:
                 actual = estimate(reply.usage.prompt_tokens, reply.usage.completion_tokens)
                 self.append({"id": identity, "usd": str(actual), "kind": "usage"})

@@ -14,7 +14,7 @@ type Record = dict[str, Any]
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "data" / "twiggy_genie_v1"
-METHODOLOGY = "twiggy-p06-v1"
+METHODOLOGY = "twiggy-p06-v1.1"
 STAGE_ACTION = {
     "ordinary": "approve",
     "budget": "approve_budget",
@@ -216,8 +216,8 @@ def text_signals(events: list[Record]) -> tuple[int, bool]:
     )
     no_match = bool(
         re.search(
-            r"no match|no exact|no matching|could not find|couldn't find|unavailable|"
-            r"listed allergen|conflicts with",
+            r"no match|no exact|could not find|couldn't find|unavailable|"
+            r"conflicts? with|(?:contains|lists) (?:an |your )?excluded allergen",
             text,
             re.I,
         )
