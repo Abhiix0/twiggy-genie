@@ -1,0 +1,29 @@
+const localOrigin = "http://127.0.0.1:8000";
+
+export function backendOrigin(value = localOrigin): string {
+  const url = URL.parse(value);
+  if (!url || url.username || url.password || value !== url.origin ||
+      (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1"))) {
+    throw new Error("TWIGGY_BACKEND_ORIGIN must be an HTTPS origin or a loopback HTTP origin.");
+  }
+  return url.origin;
+}
+
+export async function backendIsHealthy(
+  value = process.env.TWIGGY_BACKEND_ORIGIN,
+  request = fetch,
+): Promise<boolean> {
+  const origin = backendOrigin(value);
+  try {
+    const response = await request(new URL("/healthz", origin), {
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) return false;
+    const body: unknown = await response.json();
+    return typeof body === "object" && body !== null && "status" in body && body.status === "ok";
+  } catch {
+    return false;
+  }
+}
