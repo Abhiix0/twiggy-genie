@@ -1,8 +1,8 @@
 # Twiggy Genie
 
-Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food ordering. This checkout contains the **P00 foundation preview**. The web shell links to future screens and reports backend liveness. FastAPI provides health, PostgreSQL readiness and a gated MCP transport spike.
+Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food ordering. **P01** adds authenticated profiles, evaluator identity, seeded catalogue discovery and transactional carts in FastAPI. The web shell links to future screens and reports backend liveness. The gated development MCP transport is the P00 hello spike.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) and the [P00 verification report](docs/p00-report.md).
+See [ARCHITECTURE.md](ARCHITECTURE.md), the [P01 API and acceptance walkthrough](docs/p01-api.md), the [P01 report](docs/p01-report.md) and the [P00 verification report](docs/p00-report.md).
 
 ## Run locally
 
@@ -21,6 +21,7 @@ To exercise MCP, set `ENABLE_DEV_MCP=true` and generate a different random value
 Set-Location apps/server
 uv sync --locked
 uv run --locked alembic upgrade head
+uv run --locked python -m twiggy.catalogue.seed
 uv run --locked python -m uvicorn twiggy.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
@@ -36,7 +37,7 @@ The web process defaults to `http://127.0.0.1:8000` for the backend. To override
 
 ## Acceptance walkthrough
 
-1. Run `curl.exe --fail http://127.0.0.1:8000/healthz` and `curl.exe --fail http://127.0.0.1:8000/api/ready`. Look for `{"status":"ok"}` and `{"status":"ready"}`. Ready returns 503 until the database is reachable and the baseline revision is applied.
+1. Run `curl.exe --fail http://127.0.0.1:8000/healthz` and `curl.exe --fail http://127.0.0.1:8000/api/ready`. Look for `{"status":"ok"}` and `{"status":"ready"}`. Ready returns 503 until the database is reachable, the P01 revision is applied and the catalogue is seeded.
 2. Open [the local web shell](http://127.0.0.1:3000). Look for **Backend health Reachable** and navigate Home, Genie, Orders and Profile. Use keyboard navigation and a narrow browser window to check focus and the bottom nav.
 3. From the repo root, run `python scripts/audit_dataset.py`. Look for `csv_parity: true`, 120 restaurants, 3,000 dishes, 40 intents and both anomalies. With the supplied ZIP, add `--archive PATH_TO_ZIP` to verify SHA-256. Use `--source PATH_TO_EXTRACT` for a separately supplied extract. The script reads the source files and hashes the ZIP without extracting it.
 4. From `apps/server`, run `uv run --locked python -m twiggy.mcp_smoke --delay 2`. Expect protocol `2025-11-25`, one `hello` tool, an early progress event, and `Hello, Abhi!` after about two seconds. Run `curl.exe -i -X POST http://127.0.0.1:8000/mcp` to see 401 without the bearer. The SDK command reads the token from the same ignored `.env`.
@@ -45,7 +46,7 @@ The existing extract at `data/twiggy_genie_v1/` is the canonical input. Dataset 
 
 ## Reproduce CI checks
 
-From `apps/server`, set `P00_TEST_DATABASE_URL` in the test terminal to the same dedicated local URL as `DATABASE_URL`. This opts the readiness test into real PostgreSQL verification. Run the migration round trip only on the dedicated P00 database.
+From `apps/server`, set `P00_TEST_DATABASE_URL` and `P01_TEST_DATABASE_URL` in the test terminal to the same dedicated local URL as `DATABASE_URL`. These opt into real PostgreSQL integration. Run the migration round trip only on a disposable database. Downgrade drops the P01 schema.
 
 ```powershell
 uv sync --locked
@@ -56,6 +57,9 @@ uv run --locked alembic upgrade head
 uv run --locked alembic downgrade base
 uv run --locked alembic upgrade head
 uv run --locked alembic current
+uv run --locked alembic check
+uv run --locked python -m twiggy.catalogue.seed
+uv run --locked python -m twiggy.catalogue.seed
 uv run --locked pytest
 ```
 
