@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from copy import deepcopy
 from typing import Any
 
 from mcp import Client
@@ -38,6 +39,7 @@ INPUTS: dict[str, type[Input]] = {
 }
 READS = {"search_restaurants", "get_menu", "view_cart", "track_order"}
 EDITS = {"add_to_cart", "update_cart_item", "remove_from_cart", "replace_cart_item", "clear_cart"}
+CATALOGUE_TOOLS = {"search_restaurants", "get_menu"}
 RESULTS: dict[str, type[BaseModel]] = {
     "search_restaurants": Page[McpRestaurant],
     "get_menu": McpMenu,
@@ -64,6 +66,14 @@ def validated_arguments(name: str, arguments: Payload) -> Payload:
         ) from None
 
 
+def provider_tool(name: str, description: str, schema: Payload) -> Payload:
+    if name in CATALOGUE_TOOLS:
+        schema = deepcopy(schema)
+        schema["properties"].pop("city", None)
+        description += " The server uses the authenticated delivery city."
+    return tool_definition(name, description, schema)
+
+
 class McpBridge:
     def __init__(self, client: Client, timeout: int) -> None:
         self.client, self.timeout = client, timeout
@@ -77,7 +87,7 @@ class McpBridge:
                 503, "MCP_UNAVAILABLE", "Commerce discovery did not complete."
             ) from None
         definitions = [
-            tool_definition(tool.name, tool.description or tool.name, tool.input_schema)
+            provider_tool(tool.name, tool.description or tool.name, tool.input_schema)
             for tool in result.tools
             if tool.name in allowed
         ]

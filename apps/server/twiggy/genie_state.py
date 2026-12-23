@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from twiggy.errors import DomainError
 from twiggy.genie_models import Conversation, Message, ToolRun, Turn
 from twiggy.identity import token_hash
-from twiggy.models import User
+from twiggy.models import Profile, User
 from twiggy.order_models import CheckoutConfirmation, Order
 from twiggy.order_schemas import Quote
 from twiggy.schemas import CartConstraints, Input
@@ -116,6 +116,7 @@ class ActiveTurn:
     owner: UUID
     state: ConversationState
     history: list[tuple[str, str]]
+    delivery_city: str | None
 
 
 def state_for(row: Conversation) -> ConversationState:
@@ -278,6 +279,7 @@ class Store:
                 owner,
                 state_for(conversation),
                 [(role, text) for role, text in reversed(previous)],
+                session.scalar(select(Profile.city).where(Profile.user_id == owner)),
             )
 
     @staticmethod

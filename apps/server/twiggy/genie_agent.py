@@ -13,14 +13,16 @@ from pydantic import BaseModel, SecretStr
 
 from twiggy.config import Settings
 from twiggy.errors import DomainError
-from twiggy.genie_mcp import EDITS, McpBridge, connect, validated_arguments
+from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
     SYSTEM,
+    TOOL_RECOVERY,
     apply_text_constraints,
     apply_tool_constraints,
     check_quote,
     intent_for,
     mentioned_order,
+    outside_delivery_city,
     text_approval,
 )
 from twiggy.genie_provider import Payload, Provider, ProviderReply
@@ -497,6 +499,8 @@ class Runner:
                         raise DomainError(
                             422, "INVALID_TOOL_ARGUMENTS", "Tool arguments were invalid."
                         )
+                    if name in CATALOGUE_TOOLS:
+                        raw.pop("city", None)
                     args = validated_arguments(name, raw)
                     if name in EDITS:
                         args["expected_version"] = self.cart["version"]
@@ -570,6 +574,8 @@ class Runner:
                         "error", {"code": error.code, "message": error.message, "retryable": False}
                     )
                     data = {"error": error.code}
+                    if hint := TOOL_RECOVERY.get(error.code):
+                        data["next_step"] = hint
                 messages.append(
                     {"role": "tool", "tool_call_id": call.id, "content": json.dumps(data)}
                 )
@@ -616,6 +622,8 @@ class Runner:
         if re.search(address_request, text, re.I):
             self.say("Update your delivery address through your profile.")
             return
+        if outside_delivery_city(text, self.turn.delivery_city):
+            raise DomainError(409, "CITY_MISMATCH", "Search within your profile’s delivery city.")
         question = apply_text_constraints(state, text)
         if question:
             self.clarify(question)
