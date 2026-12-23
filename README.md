@@ -4,6 +4,10 @@ Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food order
 
 Start with the [P05 web setup and acceptance walkthrough](docs/p05-web.md), [P05 phase report](docs/p05-report.md), and [architecture](ARCHITECTURE.md). The [Genie API](docs/genie-api.md) and [MCP client walkthrough](docs/p03-mcp.md) also work independently of the web UI.
 
+## Evaluation status
+
+P06 exercised all 40 supplied intents with a deterministic provider over real authenticated Genie SSE, official MCP HTTP transport, and PostgreSQL. The final fixture run recorded 17 passes, 17 task failures, six safe-unavailable cases and zero observed constraint violations. Abhi authorized fixture runs only. The P06 live count is **0 of 40**, so live task success, constraint-violation rate, mean tool calls, latency, token usage, and estimated cost are unmeasured. The configured live target is Groq `openai/gpt-oss-20b`. The competition's live evaluation minimum remains open. [P06 evidence, per-intent outcomes and reproduction commands](docs/p06-report.md)
+
 ## Run locally
 
 Use Node 24.13.0 with npm 11.6.2, Python 3.14.2 with uv 0.11.11, and PostgreSQL 18.4. Run these PowerShell commands from the repo root on first setup.
