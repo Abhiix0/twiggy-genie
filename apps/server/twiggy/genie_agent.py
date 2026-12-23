@@ -391,7 +391,13 @@ class Runner:
             )
 
     async def plan(
-        self, bridge: McpBridge, text: str, allowed: set[str], reference: str | None
+        self,
+        bridge: McpBridge,
+        text: str,
+        allowed: set[str],
+        reference: str | None,
+        *,
+        preview_after_add: bool,
     ) -> None:
         provider = self.provider
         if provider is None:
@@ -399,6 +405,7 @@ class Runner:
         definitions = await bridge.definitions(allowed)
         context = json.dumps(
             {
+                "delivery_city": self.turn.delivery_city,
                 "active_constraints": self.turn.state.constraints.model_dump(mode="json"),
                 "cart": [
                     {
@@ -544,6 +551,9 @@ class Runner:
                     result = await self.tool(bridge, name, args)
                     if name in EDITS:
                         changed = True
+                        if name == "add_to_cart" and preview_after_add:
+                            await self.preview(bridge)
+                            return
                         data = {"version": result["version"], "total_paise": result["total_paise"]}
                     elif name in {"search_restaurants", "get_menu"}:
                         read = True
@@ -683,7 +693,9 @@ class Runner:
                         state.max_spice = 0
                         self.say("That dish is already at the lowest listed spice level.")
                         return
-        await self.plan(bridge, text, intent.tools, reference)
+        await self.plan(
+            bridge, text, intent.tools, reference, preview_after_add=intent.preview_after_add
+        )
 
     async def run(self, text: str, approval: Approval | None) -> None:
         status = "completed"

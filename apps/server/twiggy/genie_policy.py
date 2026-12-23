@@ -104,6 +104,7 @@ class Intent:
     tools: set[str]
     referential: bool
     clarification: str | None
+    preview_after_add: bool = False
 
 
 def intent_for(text: str) -> Intent:
@@ -143,6 +144,7 @@ def intent_for(text: str) -> Intent:
             optional & EDITS and (REFERENCE.search(normalized) or "another portion" in normalized)
         ),
         None,
+        preview_after_add=bool(re.match(r"^(?:please )?order\s+\S", normalized)),
     )
 
 

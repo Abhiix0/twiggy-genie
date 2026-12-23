@@ -242,6 +242,98 @@ def test_real_mcp_multiturn_sse_and_owned_history(database_url: SecretStr, db: E
     asyncio.run(run())
 
 
+def test_explicit_order_request_previews_after_successful_add(
+    database_url: SecretStr, db: Engine
+) -> None:
+    chosen = dish(db, where=lambda d, _: d.veg_type == "veg" and "peanut" not in d.allergens)
+    provider = Scripted(
+        [
+            ("search_restaurants", {"query": chosen.id}),
+            ("add_to_cart", {"dish_id": chosen.id}),
+            "Done.",
+        ]
+    )
+
+    async def run() -> None:
+        async with server(database_url, provider) as http:
+            token = await mint(http, budget=1000)
+            identity = await new_conversation(http, token)
+            events = await stream(http, token, identity, f"Please order one {chosen.name}")
+            quote = payload(events, "confirmation_required")
+            assert quote["quote"]["items"][0]["dish_id"] == chosen.id
+            assert quote["stage"] == "ordinary"
+            assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
+            await stream(http, token, identity, "Yes, but change the dish first.")
+            assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
+            rejected = await stream(
+                http,
+                token,
+                identity,
+                approval={"preview_id": quote["preview_id"], "action": "approve"},
+            )
+            assert payload(rejected, "error")["code"] == "APPROVAL_REQUIRED"
+
+    asyncio.run(run())
+
+
+def test_holdout_respects_lower_budget_and_spice_during_cart_edits(
+    database_url: SecretStr, db: Engine
+) -> None:
+    first = dish(
+        db,
+        where=lambda d, r: (
+            r.cuisine == "South Indian"
+            and d.veg_type == "veg"
+            and d.spice_level >= 3
+            and d.price_paise <= 60000
+            and "peanut" not in d.allergens
+        ),
+    )
+    milder = dish(
+        db,
+        where=lambda d, _: (
+            d.restaurant_id == first.restaurant_id
+            and d.veg_type == "veg"
+            and d.spice_level < first.spice_level
+            and d.price_paise <= 60000
+            and "peanut" not in d.allergens
+        ),
+    )
+    provider = Scripted(
+        [
+            ("search_restaurants", {"query": first.id}),
+            "Done.",
+            ("add_to_cart", {"dish_id": first.id}),
+            "Done.",
+            ("get_menu", {"restaurant_id": first.restaurant_id, "query": milder.id}),
+            ("replace_cart_item", {"old_dish_id": first.id, "new_dish_id": milder.id}),
+            "Done.",
+            ("remove_from_cart", {"dish_id": milder.id}),
+            "Done.",
+        ]
+    )
+
+    async def run() -> None:
+        async with server(database_url, provider) as http:
+            token = await mint(http, budget=1000)
+            identity = await new_conversation(http, token)
+            found = await stream(http, token, identity, "Find a South Indian supper under ₹750")
+            assert payload(found, "recommendations")["items"][0]["dish_id"] == first.id
+            added = await stream(http, token, identity, f"Add {first.id} to my cart")
+            assert payload(added, "cart_updated")["request_budget_paise"] == 75000
+            changed = await stream(
+                http, token, identity, "Replace that with something less spicy under ₹600"
+            )
+            cart = payload(changed, "cart_updated")
+            assert cart["request_budget_paise"] == 60000
+            assert cart["items"][0]["dish"]["dish_id"] == milder.id
+            removed = await stream(http, token, identity, "Remove that dish")
+            assert payload(removed, "cart_updated")["items"] == []
+            assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
+
+    asyncio.run(run())
+
+
 def test_high_value_approval_negation_replay_and_stale(database_url: SecretStr, db: Engine) -> None:
     chosen = dish(db, where=lambda d, _: d.veg_type == "veg" and "peanut" not in d.allergens)
 
