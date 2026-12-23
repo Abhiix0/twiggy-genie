@@ -49,3 +49,9 @@ Indexes: restaurants(city,is_open,cuisine), dishes(restaurant_id,veg_type,price_
 
 ## Lifecycle
 Order transitions: PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED; CANCELLED terminal if current status PLACED or ACCEPTED. Use order creation snapshot and persisted scheduled times; proposed demo speed factor 60 (1 simulated minute = 1 wall second) configurable. Schedule offsets in simulated minutes: ACCEPTED at 1, PREPARING at 2, OUT_FOR_DELIVERY at prep, DELIVERED at prep + travel. Acceptance/preparation setup fits inside prep, which is always >=10 in this dataset. Display prep + travel consistently; tests inject clock. Materialize missing status events in a transaction on read/stream poll, order ascending, unique event per status. CANCELLED stops future events. Concurrent cancellation/advancement locks order row and determines eligibility at transaction clock. Restart safe, no in-memory timers required.
+
+### P02 persistence
+
+Revision `0003_p02_orders` adds `checkout_confirmations`, `orders`, `order_items` and `order_events` in the private schema. Confirmations have a unique token digest, profile/cart and constraint versions, canonical quote JSON and digest, expiry and consent timestamps. A partial unique index allows one unconsumed, unsuperseded confirmation per cart. Composite foreign keys enforce matching cart and confirmation owners. A unique order confirmation key is the placement idempotency constraint.
+
+Orders store the restaurant name, address, total and ETA. Order lines retain name, quantity, unit price, listed allergens and diet metadata. Source IDs remain snapshot attributes. PostgreSQL triggers protect order snapshot fields and keep lines and events append-only for application use. Lifecycle deadlines are timezone-aware columns with the original speed factor. The event key is `(order_id, status)`. These records persist independently of future catalogue changes. See the [P02 REST contract](p02-api.md).

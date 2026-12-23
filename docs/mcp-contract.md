@@ -86,6 +86,8 @@ Input `order_id:string`. Return Order, materialize due lifecycle steps, own user
 ### cancel_order
 Input `order_id:string`. Return Order with CANCELLED if still PLACED/ACCEPTED, or existing cancellation idempotent response. PREPARING and later returns ORDER_NOT_CANCELLABLE. No real refund.
 
+P02 delivers reusable quote, consent, placement, tracking and cancellation domain services and the [direct-client REST API](p02-api.md). The P03 adapter will translate the tool flags and high-value challenge to those operations under its MCP consent contract. P02 REST uses a successful intermediate response for the first high-value acknowledgment and a separate consent endpoint. The documented MCP tool names and arguments remain the P03 target.
+
 ## 5. Extension tools for multi-turn
 Add without renaming/removing required eight (unless evaluator explicitly forbids extras; if so document compatibility strategy before P03). 
 - `update_cart_item(dish_id, quantity, expected_version?)`: absolute quantity 1..50, use remove tool for zero. Returns Cart; full revalidation.

@@ -114,6 +114,8 @@ All endpoints under /api except /mcp and /healthz. JSON, stable snake_case; stri
 
 HTTP auth errors 401/403; unknown/foreign resource 404; business rule conflict 409 or validation 422; rate limit 429. Return `{error:{code,message,details},trace_id}`. Never include foreign resource existence in error. REST web approve/confirm records one-time authorization, then server may place immediately in same request; if separate place endpoint exposed, require valid recorded consent, never allow raw preview alone to bypass web human gate. MCP-specific consent semantics in [MCP](mcp-contract.md).
 
+P02 uses the separate confirmation and placement operations in the [implemented REST contract](p02-api.md). `POST /api/cart/confirm` records the first approval and, when required, the distinct high-value approval. The order endpoint requires the recorded state. `GET /api/orders` and `GET /api/orders/{id}` materialize durable due transitions. Streaming order events are outside P02.
+
 ## 6. Agent
 ### State and stages
 Persist conversation, messages, structured constraints (explicit request budget, allergy exclusions, diet restrictions, requested ETA, cuisine/spice, current referenced dish), last tool results' IDs, pending preview ID, approval step and state revision. Reload profile/cart every turn. Never reconstruct cart from chat transcript.
