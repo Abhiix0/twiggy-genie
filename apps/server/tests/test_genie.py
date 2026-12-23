@@ -10,6 +10,7 @@ import pytest
 from live_http import live_server
 from pydantic import SecretStr
 from sqlalchemy import Engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from test_commerce import dish, headers
 
@@ -18,7 +19,7 @@ from twiggy.errors import DomainError
 from twiggy.genie_mcp import McpBridge
 from twiggy.genie_policy import apply_text_constraints, intent_for, text_approval
 from twiggy.genie_provider import Payload, Provider, ProviderReply, synthetic_probe
-from twiggy.genie_state import ConversationState
+from twiggy.genie_state import ConversationState, Store
 from twiggy.main import create_app
 from twiggy.mcp_smoke import mint
 from twiggy.models import Restaurant
@@ -453,6 +454,35 @@ def test_synthetic_probe_validates_typed_continuation() -> None:
     messages = provider.requests[1][0]
     assert messages[-1]["role"] == "tool"
     assert messages[-1]["tool_call_id"] == messages[-2]["tool_calls"][0]["id"]
+
+
+def test_storage_failure_during_heartbeat_finishes_sse(
+    database_url: SecretStr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Waiting:
+        model = "waiting-fixture"
+
+        async def complete(self, messages: list[Payload], tools: list[Payload]) -> ProviderReply:
+            await asyncio.Event().wait()
+            raise AssertionError("Expected the heartbeat to terminate the turn")
+
+    def unavailable(*_: object) -> bool:
+        raise OperationalError(None, None, TimeoutError("fixture connection failure"))
+
+    monkeypatch.setattr(Store, "cancelled", unavailable)
+
+    async def run() -> None:
+        async with server(database_url, Waiting()) as http:
+            token = await mint(http)
+            cid = await new_conversation(http, token)
+            events = await stream(http, token, cid, "Find vegetarian food")
+            assert payload(events, "error")["code"] == "HISTORY_UNAVAILABLE"
+            assert payload(events, "done")["outcome"] == "cancelled"
+            assert "fixture connection failure" not in json.dumps(events)
+            orders = await http.get("/api/orders", headers=headers(token))
+            assert orders.json()["total_count"] == 0
+
+    asyncio.run(run())
 
 
 def test_catalogue_injections_cannot_change_genie_control_flow(

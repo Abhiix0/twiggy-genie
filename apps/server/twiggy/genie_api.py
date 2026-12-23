@@ -7,6 +7,7 @@ from uuid import UUID
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
@@ -126,8 +127,18 @@ async def start(
                 except TimeoutError:
                     if task.done():
                         break
-                    if await run_in_threadpool(store.cancelled, turn):
-                        task.cancel()
+                    try:
+                        cancelled = await run_in_threadpool(store.cancelled, turn)
+                    except SQLAlchemyError:
+                        if not task.done():
+                            runner.fail(
+                                "HISTORY_UNAVAILABLE",
+                                "Genie could not check this turn. Refresh history and the cart.",
+                            )
+                            task.cancel()
+                    else:
+                        if cancelled and not task.done():
+                            task.cancel()
                     yield ": heartbeat\n\n"
                     continue
                 if event is None:
@@ -140,7 +151,7 @@ async def start(
                 task.cancel()
             try:
                 with CancelScope(shield=True):
-                    await task
+                    await asyncio.gather(task, return_exceptions=True)
             finally:
                 runtime.capacity.release()
 

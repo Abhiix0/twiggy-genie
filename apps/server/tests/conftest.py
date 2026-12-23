@@ -29,7 +29,7 @@ def database_url() -> SecretStr:
 
 @pytest.fixture(scope="session")
 def db(database_url: SecretStr) -> Iterator[Engine]:
-    engine = create_database_engine(Settings(database_url=database_url))
+    engine = create_database_engine(Settings(app_env="test", database_url=database_url))
     assert engine is not None
     try:
         assert database_is_ready(engine), "Apply the P01 migration and seed the isolated database"
