@@ -3,11 +3,11 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from twiggy.cart import persist
-from twiggy.checkout import lock_quote, require_consent
+from twiggy.checkout import LockedQuote, apply_consent, lock_quote, require_consent
 from twiggy.order_clock import Clock, database_now
 from twiggy.order_lifecycle import deadlines, order_view
 from twiggy.order_models import Order, OrderEvent, OrderItem, OrderStatus
-from twiggy.order_schemas import OrderView
+from twiggy.order_schemas import ConsentResult, OrderView
 
 
 def place_order(
@@ -19,6 +19,34 @@ def place_order(
     clock: Clock = database_now,
 ) -> OrderView:
     locked = lock_quote(session, user_id, confirmation_id, clock)
+    return place_locked_order(session, user_id, locked, speed_factor)
+
+
+def place_mcp_order(
+    session: Session,
+    user_id: UUID,
+    confirmation_id: str,
+    *,
+    approve_budget_override: bool,
+    approve_high_value: bool,
+    speed_factor: int,
+    clock: Clock,
+) -> OrderView | ConsentResult:
+    locked = lock_quote(session, user_id, confirmation_id, clock, channel="mcp")
+    consent = apply_consent(
+        locked,
+        approve=True,
+        approve_budget_override=approve_budget_override,
+        approve_high_value=approve_high_value,
+    )
+    if consent.state == "high_value_required":
+        return consent
+    return place_locked_order(session, user_id, locked, speed_factor)
+
+
+def place_locked_order(
+    session: Session, user_id: UUID, locked: LockedQuote, speed_factor: int
+) -> OrderView:
     require_consent(locked)
     quote, now = locked.quote, locked.now
     accepted, preparing, dispatch, delivered = deadlines(

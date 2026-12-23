@@ -3,6 +3,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -25,7 +26,8 @@ from twiggy.order_schemas import (
 from twiggy.schemas import ActiveConstraints
 from twiggy.values import HIGH_VALUE_PAISE, Allergen, City, CoordinateSource, Diet, VegType
 
-CONFIRMATION_PATTERN = re.compile(r"tg_confirm_[A-Za-z0-9_-]{43}")
+type CheckoutChannel = Literal["rest", "mcp"]
+CONFIRMATION_PREFIX = {"rest": "tg_confirm_", "mcp": "tg_mcp_confirm_"}
 
 
 def lock_checkout_owner(session: Session, user_id: UUID) -> tuple[Profile, Cart]:
@@ -104,6 +106,7 @@ def preview_order(
     *,
     ttl_seconds: int = 300,
     clock: Clock = database_now,
+    channel: CheckoutChannel = "rest",
 ) -> Preview:
     profile, cart = lock_checkout_owner(session, user_id)
     if expected_version is not None and expected_version != cart.version:
@@ -133,7 +136,7 @@ def preview_order(
             .where(CheckoutConfirmation.id == prior_id)
             .values(invalidated_at=now)
         )
-    confirmation_id = "tg_confirm_" + secrets.token_urlsafe(32)
+    confirmation_id = CONFIRMATION_PREFIX[channel] + secrets.token_urlsafe(32)
     snapshot = quote.model_dump(mode="json")
     session.add(
         CheckoutConfirmation(
@@ -173,8 +176,18 @@ def stale_confirmation() -> DomainError:
     )
 
 
-def lock_quote(session: Session, user_id: UUID, confirmation_id: str, clock: Clock) -> LockedQuote:
-    if not CONFIRMATION_PATTERN.fullmatch(confirmation_id):
+def lock_quote(
+    session: Session,
+    user_id: UUID,
+    confirmation_id: str,
+    clock: Clock,
+    *,
+    channel: CheckoutChannel = "rest",
+) -> LockedQuote:
+    prefix = CONFIRMATION_PREFIX[channel]
+    if not confirmation_id.startswith(prefix) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{43}", confirmation_id[len(prefix) :]
+    ):
         raise invalid_confirmation()
     profile, cart = lock_checkout_owner(session, user_id)
     confirmation = session.scalar(
@@ -222,12 +235,27 @@ def record_consent(
     clock: Clock = database_now,
 ) -> ConsentResult:
     locked = lock_quote(session, user_id, consent.confirmation_id, clock)
+    return apply_consent(
+        locked,
+        approve=consent.approve,
+        approve_budget_override=consent.approve_budget_override,
+        approve_high_value=consent.approve_high_value,
+    )
+
+
+def apply_consent(
+    locked: LockedQuote,
+    *,
+    approve: bool,
+    approve_budget_override: bool,
+    approve_high_value: bool,
+) -> ConsentResult:
     confirmation, quote = locked.confirmation, locked.quote
-    if not consent.approve:
+    if not approve:
         raise DomainError(
             409, "CONFIRMATION_APPROVAL_REQUIRED", "Explicitly approve the displayed quote."
         )
-    if consent.approve_high_value:
+    if approve_high_value:
         if not quote.requires_high_value_confirmation:
             raise DomainError(
                 422, "VALIDATION_ERROR", "This quote has no high-value approval step."
@@ -235,11 +263,11 @@ def record_consent(
         if confirmation.approved_at is None:
             raise high_value_required()
     if confirmation.approved_at is None:
-        if quote.requires_budget_override and not consent.approve_budget_override:
+        if quote.requires_budget_override and not approve_budget_override:
             raise budget_override_required()
         confirmation.approved_at = locked.now
         confirmation.budget_override_approved = quote.requires_budget_override
-    elif consent.approve_high_value and confirmation.high_value_approved_at is None:
+    elif approve_high_value and confirmation.high_value_approved_at is None:
         confirmation.high_value_approved_at = locked.now
     waiting = quote.requires_high_value_confirmation and confirmation.high_value_approved_at is None
     return ConsentResult(
