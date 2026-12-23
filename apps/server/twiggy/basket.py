@@ -39,31 +39,56 @@ def load_profile(session: Session, user_id: UUID) -> Profile:
     return profile
 
 
-def load_basket(
+def lock_basket_owner(
     session: Session, user_id: UUID, *, write: bool, profile: Profile | None = None
-) -> Basket:
+) -> tuple[Profile, Cart]:
     if profile is None:
         profile = session.scalar(
-            select(Profile).where(Profile.user_id == user_id).with_for_update(read=not write)
+            select(Profile)
+            .where(Profile.user_id == user_id)
+            .with_for_update(read=not write)
+            .execution_options(populate_existing=True)
         )
         if profile is None:
             raise DomainError(409, "PROFILE_REQUIRED", "Set up your profile before using commerce.")
     cart = session.scalar(
-        select(Cart).where(Cart.user_id == user_id).with_for_update(read=not write)
+        select(Cart)
+        .where(Cart.user_id == user_id)
+        .with_for_update(read=not write)
+        .execution_options(populate_existing=True)
     )
     if cart is None:
         raise DomainError(503, "SERVICE_UNAVAILABLE", "Cart is temporarily unavailable.")
-    restaurant = session.get(Restaurant, cart.restaurant_id) if cart.restaurant_id else None
-    lines = {
-        dish.id: BasketLine(dish, quantity)
-        for dish, quantity in session.execute(
-            select(Dish, CartItem.quantity)
-            .join(CartItem, CartItem.dish_id == Dish.id)
-            .where(CartItem.cart_id == cart.id)
-            .order_by(Dish.id)
+    return profile, cart
+
+
+def read_basket(
+    session: Session, profile: Profile, cart: Cart, *, lock_catalogue: bool = False
+) -> Basket:
+    restaurant = None
+    if cart.restaurant_id is not None:
+        query = select(Restaurant).where(Restaurant.id == cart.restaurant_id)
+        if lock_catalogue:
+            query = query.with_for_update(read=True).execution_options(populate_existing=True)
+        restaurant = session.scalar(query)
+    dish_query = (
+        select(Dish, CartItem.quantity)
+        .join(CartItem, CartItem.dish_id == Dish.id)
+        .where(CartItem.cart_id == cart.id)
+        .order_by(Dish.id)
+    )
+    if lock_catalogue:
+        dish_query = dish_query.with_for_update(read=True, of=Dish).execution_options(
+            populate_existing=True
         )
-    }
+    lines = {dish.id: BasketLine(dish, quantity) for dish, quantity in session.execute(dish_query)}
     return Basket(profile, cart, restaurant, lines)
+
+
+def load_basket(
+    session: Session, user_id: UUID, *, write: bool, profile: Profile | None = None
+) -> Basket:
+    return read_basket(session, *lock_basket_owner(session, user_id, write=write, profile=profile))
 
 
 def restaurant_distance(profile: Profile, restaurant: Restaurant) -> float:
