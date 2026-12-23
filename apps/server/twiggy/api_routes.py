@@ -15,7 +15,10 @@ from twiggy.identity import (
     Principal,
     SupabaseVerifier,
     issue_eval_token,
+    issue_mcp_token,
+    require_human,
     resolve_principal,
+    revoke_access_token,
 )
 from twiggy.order_clock import Clock
 from twiggy.order_lifecycle import cancel_order, list_orders, track_order
@@ -35,6 +38,7 @@ from twiggy.schemas import (
     CatalogueFilters,
     EvalInput,
     EvalToken,
+    IntegrationToken,
     Menu,
     Page,
     ProfilePatch,
@@ -80,6 +84,19 @@ def mint_eval_token(data: EvalInput, request: Request, session: Database) -> Eva
     limiter.admit(request.client.host if request.client else "unknown")
     ttl: int = request.app.state.eval_token_ttl
     return EvalToken(token=issue_eval_token(session, data, ttl))
+
+
+@router.post("/mcp/tokens", status_code=201)
+def mint_integration_token(session: Database, owner: Owner) -> IntegrationToken:
+    token_id, token, expires_at = issue_mcp_token(session, owner)
+    return IntegrationToken(token_id=token_id, token=token, expires_at=expires_at)
+
+
+@router.delete("/mcp/tokens/{id}", status_code=204)
+def revoke_integration_token(id: UUID, session: Database, owner: Owner) -> None:
+    require_human(owner)
+    if not revoke_access_token(session, owner.user_id, id, purpose="external_mcp"):
+        raise DomainError(404, "NOT_FOUND", "Integration token not found.")
 
 
 @router.get("/profile")

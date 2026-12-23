@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -45,6 +46,12 @@ class EvalInput(Input):
 
 class EvalToken(BaseModel):
     token: str
+
+
+class IntegrationToken(BaseModel):
+    token_id: UUID
+    token: str
+    expires_at: datetime
 
 
 class ProfilePatch(Input):
@@ -126,18 +133,15 @@ class ReplaceItem(CartMutation):
     quantity: Quantity | None = None
 
 
-class CatalogueFilters(Input):
-    city: City | None = None
+class DishFilters(Input):
     query: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
         | None
     ) = None
-    cuisine: Cuisine | None = None
     diet: Diet | None = None
     veg_only: bool = False
     exclude_allergens: Allergens = Field(default_factory=list)
     max_price: int | None = Field(None, ge=0, le=MAX_RUPEES)
-    min_rating: float | None = Field(None, ge=0, le=5, allow_inf_nan=False)
     min_dish_rating: float | None = Field(None, ge=0, le=5, allow_inf_nan=False)
     min_spice_level: int = Field(0, ge=0, le=5)
     max_spice_level: int = Field(5, ge=0, le=5)
@@ -150,6 +154,12 @@ class CatalogueFilters(Input):
         if self.min_spice_level > self.max_spice_level:
             raise ValueError("Minimum spice cannot exceed maximum spice")
         return self
+
+
+class CatalogueFilters(DishFilters):
+    city: City | None = None
+    cuisine: Cuisine | None = None
+    min_rating: float | None = Field(None, ge=0, le=5, allow_inf_nan=False)
 
 
 class DishView(BaseModel):
@@ -168,7 +178,7 @@ class DishView(BaseModel):
     constraint_match: bool
 
 
-class RestaurantView(BaseModel):
+class RestaurantView[D: DishView = DishView](BaseModel):
     restaurant_id: str
     name: str
     city: City
@@ -181,7 +191,7 @@ class RestaurantView(BaseModel):
     eligible_dish_count: int
     min_price_paise: int | None
     min_eta_minutes: int | None
-    matching_dishes: list[DishView]
+    matching_dishes: list[D]
 
 
 class Page[T](BaseModel):
@@ -197,8 +207,8 @@ class Menu(BaseModel):
     menu: Page[DishView]
 
 
-class CartLine(BaseModel):
-    dish: DishView
+class CartLine[D: DishView = DishView](BaseModel):
+    dish: D
     quantity: int
     line_total_paise: int
 
@@ -209,12 +219,12 @@ class ConstraintCheck(BaseModel):
     message: str
 
 
-class CartView(BaseModel):
+class CartView[D: DishView = DishView](BaseModel):
     cart_id: UUID
     version: int
     constraint_revision: int
     restaurant_id: str | None
-    items: list[CartLine]
+    items: list[CartLine[D]]
     total_paise: int
     default_budget_paise: int
     request_budget_paise: int | None

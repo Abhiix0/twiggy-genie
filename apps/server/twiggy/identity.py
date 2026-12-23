@@ -21,6 +21,9 @@ from twiggy.values import CITY_CENTERS, PAISE_PER_RUPEE, City
 
 EVAL_SCOPE = "eval:commerce"
 EVAL_BEARER = re.compile(r"tg_eval_[A-Za-z0-9_-]{43}")
+MCP_SCOPE = "mcp:commerce"
+MCP_BEARER = re.compile(r"tg_mcp_[A-Za-z0-9_-]{43}")
+MCP_ACCESS_TOKEN_TTL = timedelta(days=30)
 ALGORITHMS = ("ES256", "RS256")
 
 
@@ -76,30 +79,41 @@ class SupabaseVerifier:
 
 
 def resolve_principal(
-    session: Session, authorization: list[str], verifier: SupabaseVerifier | None
+    session: Session,
+    authorization: list[str],
+    verifier: SupabaseVerifier | None,
+    *,
+    allow_external_mcp: bool = False,
 ) -> Principal:
     if len(authorization) != 1:
         raise unauthenticated()
     scheme, _, token = authorization[0].partition(" ")
     if scheme.lower() != "bearer" or not token or len(token) > 8192:
         raise unauthenticated()
-    if EVAL_BEARER.fullmatch(token):
+    kind: Literal["eval", "human"]
+    if token.startswith(("tg_eval_", "tg_mcp_")):
+        if EVAL_BEARER.fullmatch(token):
+            kind, purpose, scope = "eval", "eval", EVAL_SCOPE
+        elif allow_external_mcp and MCP_BEARER.fullmatch(token):
+            kind, purpose, scope = "human", "external_mcp", MCP_SCOPE
+        else:
+            raise unauthenticated()
         user_id = session.scalar(
             select(User.id)
             .join(AccessToken, AccessToken.user_id == User.id)
             .where(
                 AccessToken.token_hash == token_hash(token),
-                AccessToken.purpose == "eval",
-                AccessToken.scope == EVAL_SCOPE,
+                AccessToken.purpose == purpose,
+                AccessToken.scope == scope,
                 AccessToken.expires_at > datetime.now(UTC),
                 AccessToken.revoked_at.is_(None),
-                User.kind == "eval",
+                User.kind == kind,
                 User.disabled_at.is_(None),
             )
         )
         if user_id is None:
             raise unauthenticated()
-        return Principal(user_id, "eval")
+        return Principal(user_id, kind)
     if verifier is None:
         raise unauthenticated()
     subject = verifier.subject(token)
@@ -162,16 +176,40 @@ def issue_eval_token(session: Session, profile: EvalInput, ttl: int) -> str:
     return token
 
 
-def revoke_access_token(session: Session, user_id: UUID, token_id: UUID) -> bool:
+def issue_mcp_token(session: Session, principal: Principal) -> tuple[UUID, str, datetime]:
+    require_human(principal)
+    token = "tg_mcp_" + secrets.token_urlsafe(32)
+    now = datetime.now(UTC)
+    record = AccessToken(
+        user_id=principal.user_id,
+        token_hash=token_hash(token),
+        scope=MCP_SCOPE,
+        purpose="external_mcp",
+        issued_at=now,
+        expires_at=now + MCP_ACCESS_TOKEN_TTL,
+    )
+    session.add(record)
+    session.flush()
+    return record.id, token, record.expires_at
+
+
+def require_human(principal: Principal) -> None:
+    if principal.kind != "human":
+        raise DomainError(403, "FORBIDDEN", "Sign in to manage integration tokens.")
+
+
+def revoke_access_token(
+    session: Session, user_id: UUID, token_id: UUID, *, purpose: str | None = None
+) -> bool:
+    statement = update(AccessToken).where(
+        AccessToken.user_id == user_id,
+        AccessToken.id == token_id,
+        AccessToken.revoked_at.is_(None),
+    )
+    if purpose is not None:
+        statement = statement.where(AccessToken.purpose == purpose)
     revoked = session.scalar(
-        update(AccessToken)
-        .where(
-            AccessToken.user_id == user_id,
-            AccessToken.id == token_id,
-            AccessToken.revoked_at.is_(None),
-        )
-        .values(revoked_at=datetime.now(UTC))
-        .returning(AccessToken.id)
+        statement.values(revoked_at=datetime.now(UTC)).returning(AccessToken.id)
     )
     return revoked is not None
 
