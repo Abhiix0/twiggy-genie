@@ -1,10 +1,12 @@
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, create_engine, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 from twiggy.config import Settings
+from twiggy.models import CatalogueSeed, Dish, Restaurant
+from twiggy.values import DISH_COUNT, RESTAURANT_COUNT, SEED_VERSION
 
-INITIAL_REVISION = "0001_p00_baseline"
+SCHEMA_REVISION = "0002_p01_commerce"
 
 
 def create_database_engine(settings: Settings) -> Engine | None:
@@ -23,7 +25,19 @@ def database_is_ready(engine: Engine | None) -> bool:
         return False
     try:
         with engine.connect() as connection:
-            result = connection.execute(text("SELECT version_num FROM alembic_version"))
-            return result.scalars().all() == [INITIAL_REVISION]
+            result = connection.execute(text("SELECT version_num FROM public.alembic_version"))
+            if result.scalars().all() != [SCHEMA_REVISION]:
+                return False
+            recorded = connection.execute(
+                select(CatalogueSeed.restaurant_count, CatalogueSeed.dish_count).where(
+                    CatalogueSeed.version == SEED_VERSION
+                )
+            ).one_or_none()
+            return (
+                recorded == (RESTAURANT_COUNT, DISH_COUNT)
+                and connection.scalar(select(func.count()).select_from(Restaurant))
+                == RESTAURANT_COUNT
+                and connection.scalar(select(func.count()).select_from(Dish)) == DISH_COUNT
+            )
     except SQLAlchemyError:
         return False
