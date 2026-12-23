@@ -1,8 +1,8 @@
 # Twiggy Genie
 
-Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food ordering. **P04** adds authenticated Genie conversations, streamed MCP tool progress, and explicit approval for simulated orders. The web shell reports backend liveness.
+Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food ordering. The P05 web application supports account setup, catalogue discovery, menus, carts, streamed Genie conversations, checkout, order tracking, and MCP connection setup.
 
-See the [Genie API and walkthrough](docs/genie-api.md), [P04 report](docs/p04-report.md), [MCP client walkthrough](docs/p03-mcp.md), [tool contract](docs/mcp-contract.md), and [ARCHITECTURE.md](ARCHITECTURE.md). Prior verification is in the [P00](docs/p00-report.md), [P01](docs/p01-report.md), [P02](docs/p02-report.md), and [P03](docs/p03-report.md) reports.
+Start with the [P05 web setup and acceptance walkthrough](docs/p05-web.md), [P05 phase report](docs/p05-report.md), and [architecture](ARCHITECTURE.md). The [Genie API](docs/genie-api.md) and [MCP client walkthrough](docs/p03-mcp.md) also work independently of the web UI.
 
 ## Run locally
 
@@ -25,7 +25,7 @@ uv run --locked python -m twiggy.catalogue.seed
 uv run --locked python -m uvicorn twiggy.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-Start the web app in a second terminal from the repo root.
+Set `SUPABASE_URL` in the backend `.env` to your Supabase project URL. Set `TWIGGY_SUPABASE_URL` to the same project and `TWIGGY_SUPABASE_PUBLISHABLE_KEY` in an ignored `apps/web/.env.local`. Enable email auth, use asymmetric project signing keys and allow `http://127.0.0.1:3000/auth/callback` for email confirmation. Start the web app in a second terminal from the repo root. For a disposable local account without a hosted project, follow the browser fixture steps in the acceptance walkthrough.
 
 ```powershell
 Set-Location apps/web
@@ -38,7 +38,7 @@ The web process defaults to `http://127.0.0.1:8000` for the backend. To override
 ## Acceptance walkthrough
 
 1. Run `curl.exe --fail http://127.0.0.1:8000/healthz` and `curl.exe --fail http://127.0.0.1:8000/api/ready`. Look for `{"status":"ok"}` and `{"status":"ready"}`. Ready returns 503 until the database is reachable, Alembic head is applied, and the catalogue is seeded.
-2. Open [the local web shell](http://127.0.0.1:3000). Look for **Backend health Reachable** and navigate Home, Genie, Orders and Profile. Use keyboard navigation and a narrow browser window to check focus and the bottom nav.
+2. Open the local web app at `http://127.0.0.1:3000`. Sign up, set a city and food preferences, then follow the [desktop and mobile acceptance walkthrough](docs/p05-web.md#desktop-and-mobile-acceptance).
 3. From the repo root, run `python scripts/audit_dataset.py`. Look for `csv_parity: true`, 120 restaurants, 3,000 dishes, 40 intents and both anomalies. With the supplied ZIP, add `--archive PATH_TO_ZIP` to verify SHA-256. Use `--source PATH_TO_EXTRACT` for a separately supplied extract. The script reads the source files and hashes the ZIP without extracting it.
 4. From `apps/server`, run `uv run --locked python -m twiggy.mcp_smoke`. It mints an evaluator token, discovers 12 tools, searches, and reads a menu at exact `/mcp`. Look for protocol `2025-11-25` and `"sse": true`. Add `--mode modern` for the newer JSON response path or follow the [interactive placement walkthrough](docs/p03-mcp.md).
 5. Follow the [P02 checkout walkthrough](docs/p02-api.md#abhis-walkthrough) in a disposable database. Check a stale preview, one successful order, a rejected placement retry, cancellation, and ownership isolation.
@@ -65,4 +65,4 @@ uv run --locked python -m twiggy.catalogue.seed
 uv run --locked pytest
 ```
 
-From `apps/web` on PowerShell run `npm.cmd ci --no-audit --no-fund`, `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd test` and `npm.cmd run build`. From the root run `python scripts/audit_dataset.py`, `python -m unittest discover -s scripts/tests -v` and `gitleaks git --redact --log-opts=--all .`. CI also scans the clean checkout with Gitleaks 8.30.1.
+From `apps/web` run `npm ci --no-audit --no-fund`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`. The browser job runs `npm run test:e2e` with a separate seeded PostgreSQL database and deterministic provider. Use `npm.cmd` on PowerShell if script execution is restricted. From the root run `python scripts/audit_dataset.py`, `python -m unittest discover -s scripts/tests -v` and `gitleaks git --redact --log-opts=--all .`. See [browser and CI setup](docs/p05-web.md#browser-and-ci-checks).

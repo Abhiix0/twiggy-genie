@@ -82,3 +82,9 @@ The mockups do not explicitly show all utility states/routes; implement the abov
 - Slow SSE, disconnect/reconnect, error, expired auth, stale preview and simultaneous web/MCP edit tested.
 - Exact data bindings; no hardcoded card results; loading and empty states; explicit confirmation required.
 - Compare six reference images visually, adapt for actual data; no copy of unrelated source interface.
+
+## P05 implementation
+
+The app uses the approved purple and yellow palette, local Fredoka and Plus Jakarta Sans fonts, Lucide icons, round cards, desktop navigation and mobile bottom navigation. The Home hero, live side cart, Genie composer, mobile cart sheet and tracking timeline follow the approved references. Food images are representative illustrations. Names, dietary labels, listed allergens, prices, ETAs and availability come from the catalogue and cart APIs.
+
+The Orders view polls the existing tracking endpoint with backoff and stops on terminal status. The cart and checkout surfaces show the backend’s total, version and policy checks. The Genie workspace shows live structured recommendations and restores persisted messages, tool traces and approvals from the conversation API. See the [P05 walkthrough and verification](p05-web.md).

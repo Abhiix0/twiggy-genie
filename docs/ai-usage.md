@@ -1,5 +1,9 @@
 # AI usage log
 
+## P05
+
+Abhi supplied the six approved design references, scope and acceptance criteria. Codex assisted with frontend implementation, Supabase and Playwright research, browser testing, GitHub Actions configuration and documentation. Image generation supplied the purple chef-genie and eight representative food photos used by the UI. The chef-genie prompt called for a floating purple chef holding a plate of rice on a transparent background. The two food prompts requested grids of biryani, paneer with naan, dosa, noodles, dal makhani, aloo paratha, rasmalai and chole bhature without logos or text. The app uses these as illustrations alongside catalogue facts. The required browser suite uses a scripted model fixture and real commerce services. Provider and hosted verification evidence is recorded in the [P05 report](p05-report.md).
+
 ## P04
 
 Abhi specified the product constraints, approved progression from P03, supplied a Groq credential through the ignored local environment, and authorized two synthetic provider requests. Codex assisted with repository review, provider and protocol research, implementation of the Python adapter and orchestrator, PostgreSQL persistence, tests, CLI smoke runner, and documentation. Codex ran the documented local checks and recorded observed failures and reruns. The provider probe exchanged a synthetic typed sample and receipt. Application behavior tests used a deterministic scripted provider with actual PostgreSQL, MCP HTTP, and SSE. The full competition intent suite and manual acceptance remain open.

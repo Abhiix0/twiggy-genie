@@ -163,4 +163,6 @@ SSE HTTP headers disable intermediary buffering/cache where supported; heartbeat
 - README: setup, run, exact token curl, MCP client configuration tested, architecture link, measured eval report, deployment links, known limitations. Root ARCHITECTURE.md to link actual docs. Keep service accessible through any evaluation availability window confirmed in challenge portal.
 
 ## 8. Walkthrough evidence
+
+P05 uses the Next.js server as a browser-facing proxy. It keeps Supabase sessions in HttpOnly cookies, checks same-origin mutations and forwards only allowlisted REST and SSE requests to FastAPI using the user’s access token. The browser keeps a view of the latest cart version and profile and renders consent directly from authoritative quotes. Automated browser CI brings up a separate real PostgreSQL service and local auth/model fixtures. [P05 web contracts](p05-web.md)
 Show sequence of recommendation → preview → visible user consent → placed. Explain shared services, transaction locks, cart version, token scoping, deterministic policy, and one real eval failure/fix. Demonstrate own account isolated from other eval user. Show real MCP Inspector or compatible client. Do not describe mock or passing unit tests as deployed behavior.
