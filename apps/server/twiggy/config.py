@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -32,6 +32,26 @@ class Settings(BaseSettings):
     )
     groq_api_key: SecretStr | None = None
     groq_model: Literal["openai/gpt-oss-20b"] = "openai/gpt-oss-20b"
+    supabase_url: str | None = None
+    supabase_audience: str = Field(default="authenticated", min_length=1, max_length=100)
+    eval_token_ttl: int = Field(default=86_400, ge=60, le=604_800)
+    eval_tokens_per_minute: int = Field(default=180, ge=40, le=1000)
+
+    @field_validator("supabase_url")
+    @classmethod
+    def verify_supabase_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        origin = value.rstrip("/")
+        parts = urlsplit(origin)
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username is not None
+            or origin != f"https://{parts.netloc}"
+        ):
+            raise ValueError("SUPABASE_URL must be an HTTPS project origin")
+        return origin
 
     @field_validator("database_url")
     @classmethod
