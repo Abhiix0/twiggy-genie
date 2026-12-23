@@ -1,8 +1,8 @@
 # Twiggy Genie
 
-Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food ordering. **P03** exposes the verified commerce engine over authenticated Streamable HTTP at exact `/mcp`. The web shell reports backend liveness.
+Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food ordering. **P04** adds authenticated Genie conversations, streamed MCP tool progress, and explicit approval for simulated orders. The web shell reports backend liveness.
 
-See the [MCP client walkthrough](docs/p03-mcp.md), [tool contract](docs/mcp-contract.md), [P03 report](docs/p03-report.md), [REST checkout walkthrough](docs/p02-api.md), and [ARCHITECTURE.md](ARCHITECTURE.md). Prior verification is in the [P00](docs/p00-report.md), [P01](docs/p01-report.md), and [P02](docs/p02-report.md) reports.
+See the [Genie API and walkthrough](docs/genie-api.md), [P04 report](docs/p04-report.md), [MCP client walkthrough](docs/p03-mcp.md), [tool contract](docs/mcp-contract.md), and [ARCHITECTURE.md](ARCHITECTURE.md). Prior verification is in the [P00](docs/p00-report.md), [P01](docs/p01-report.md), [P02](docs/p02-report.md), and [P03](docs/p03-report.md) reports.
 
 ## Run locally
 
@@ -15,7 +15,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 
 Set the generated password as `POSTGRES_PASSWORD` in the ignored `.env` and in `DATABASE_URL=postgresql+psycopg://twiggy:PASSWORD@127.0.0.1:55432/twiggy_p00`. Run `docker compose up -d --wait postgres`. A native PostgreSQL install works too. Use a dedicated local database and adjust its connection string in `.env`.
 
-The backend exposes MCP once running. The default Host allowlist permits loopback clients. Start the backend in one terminal.
+The backend exposes MCP once running. The default Host allowlist permits loopback clients. For Genie, configure `GROQ_API_KEY` in the ignored `.env` and set `GENIE_MCP_URL` if the backend listens on a port other than 8000. Start the backend in one terminal.
 
 ```powershell
 Set-Location apps/server
@@ -37,11 +37,12 @@ The web process defaults to `http://127.0.0.1:8000` for the backend. To override
 
 ## Acceptance walkthrough
 
-1. Run `curl.exe --fail http://127.0.0.1:8000/healthz` and `curl.exe --fail http://127.0.0.1:8000/api/ready`. Look for `{"status":"ok"}` and `{"status":"ready"}`. Ready returns 503 until the database is reachable, the P02 revision is applied and the catalogue is seeded.
+1. Run `curl.exe --fail http://127.0.0.1:8000/healthz` and `curl.exe --fail http://127.0.0.1:8000/api/ready`. Look for `{"status":"ok"}` and `{"status":"ready"}`. Ready returns 503 until the database is reachable, Alembic head is applied, and the catalogue is seeded.
 2. Open [the local web shell](http://127.0.0.1:3000). Look for **Backend health Reachable** and navigate Home, Genie, Orders and Profile. Use keyboard navigation and a narrow browser window to check focus and the bottom nav.
 3. From the repo root, run `python scripts/audit_dataset.py`. Look for `csv_parity: true`, 120 restaurants, 3,000 dishes, 40 intents and both anomalies. With the supplied ZIP, add `--archive PATH_TO_ZIP` to verify SHA-256. Use `--source PATH_TO_EXTRACT` for a separately supplied extract. The script reads the source files and hashes the ZIP without extracting it.
 4. From `apps/server`, run `uv run --locked python -m twiggy.mcp_smoke`. It mints an evaluator token, discovers 12 tools, searches, and reads a menu at exact `/mcp`. Look for protocol `2025-11-25` and `"sse": true`. Add `--mode modern` for the newer JSON response path or follow the [interactive placement walkthrough](docs/p03-mcp.md).
 5. Follow the [P02 checkout walkthrough](docs/p02-api.md#abhis-walkthrough) in a disposable database. Check a stale preview, one successful order, a rejected placement retry, cancellation, and ownership isolation.
+6. Follow the [Genie walkthrough](docs/genie-api.md#abhis-walkthrough) for streamed recommendations, cart changes, explicit approval, order tracking, and the reproducible provider-fixture test.
 
 The existing extract at `data/twiggy_genie_v1/` is the canonical input. Dataset redistribution permission remains to be confirmed with the competition brief. Keep separately obtained originals in an ignored path such as `data/raw/`.
 

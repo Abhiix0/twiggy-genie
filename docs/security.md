@@ -70,3 +70,7 @@ Unauthenticated/expired/revoked tokens; cross-user cart/order/confirmation; malf
  
 ## 7. Limitations
 Dataset lists ingredients/allergens but does not certify food preparation or cross-contact. Simulation ETA is not real traffic. External MCP human consent is client trust boundary absent a separate out-of-band user approval protocol; the server still enforces token/quote/extra challenge and all business invariants. Do not pretend that prompt instructions, model safety classification or a bearer prove user intent.
+
+P04 keeps order placement outside the model tool list and builds MCP acknowledgments from a later authenticated user action. Each step requires a current transmitted preview. Cart version checks and the MCP transaction reject stale quotes. The app passes request-scoped credentials only to the configured MCP endpoint, removes credential-shaped text before model context and message persistence, and excludes the delivery address and private quote credential from model-visible tool results. Known injected source descriptions are excluded by the catalogue projection. These boundaries limit effects in the tested cases. [Genie API and recovery](genie-api.md)
+
+The private conversation row retains the opaque checkout confirmation credential while it is pending so Genie can resume and call MCP after approval. Public history and SSE expose a separate preview UUID. Genie never persists the caller's access bearer.

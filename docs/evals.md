@@ -1,5 +1,7 @@
 # Evaluation and verification plan
 
+P04 adds a representative fixture-driven harness in `apps/server/tests/test_genie.py` and a separate synthetic provider probe. The fixture harness uses real PostgreSQL, Uvicorn SSE and MCP transport. Its results verify application behavior with controlled tool proposals. The 40-intent model evaluation remains P06. [Genie verification commands](genie-api.md#abhis-walkthrough)
+
 **Goal:** real end-to-end evidence, not optimistic scoring. No evaluation has been run against an implementation yet.
 
 ## 1. Layers

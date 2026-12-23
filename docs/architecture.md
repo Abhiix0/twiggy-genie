@@ -119,6 +119,9 @@ HTTP auth errors 401/403; unknown/foreign resource 404; business rule conflict 4
 P02 uses the separate confirmation and placement operations in the [implemented REST contract](p02-api.md). `POST /api/cart/confirm` records the first approval and, when required, the distinct high-value approval. The order endpoint requires the recorded state. `GET /api/orders` and `GET /api/orders/{id}` materialize durable due transitions. Streaming order events are outside P02.
 
 ## 6. Agent
+
+P04 implements this flow with the existing FastAPI app, locked Python MCP SDK, and Groq chat-completions API. A PostgreSQL turn lease and idempotent request ID protect each conversation while network work runs outside transactions. The server streams safe tool traces and catalogue cards and keeps approval out of the model's tool list. The application checks explicit user consent and performs placement over the same MCP interface. [Implemented Genie API and protocol](genie-api.md)
+
 ### State and stages
 Persist conversation, messages, structured constraints (explicit request budget, allergy exclusions, diet restrictions, requested ETA, cuisine/spice, current referenced dish), last tool results' IDs, pending preview ID, approval step and state revision. Reload profile/cart every turn. Never reconstruct cart from chat transcript.
 
