@@ -1,7 +1,4 @@
-import { Placeholder } from "../../components/placeholder";
-
-export const metadata = { title: "Log in" };
-
-export default function LoginPage() {
-  return <Placeholder title="Log in" />;
+import { AuthPage } from "../../components/account";
+export default async function Page({ searchParams }: { searchParams: Promise<{ verification?: string }> }) {
+  return <AuthPage verificationFailed={(await searchParams).verification === "failed"} />;
 }

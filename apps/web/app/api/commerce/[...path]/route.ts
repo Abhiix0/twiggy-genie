@@ -1,0 +1,67 @@
+import { backendOrigin } from "../../../../lib/backend";
+import { authClient, failure, privateHeaders, sameOrigin } from "../../../../lib/session-server";
+
+const id = "[a-zA-Z0-9-]{1,64}";
+const routes: [RegExp, string[]][] = [
+  [/^profile$/, ["GET", "PATCH"]],
+  [new RegExp("^restaurants(?:/" + id + "/menu)?$"), ["GET"]],
+  [/^cart$/, ["GET", "DELETE"]],
+  [/^cart\/(?:items|replace|preview|confirm)$/, ["POST"]],
+  [new RegExp("^cart/items/" + id + "$"), ["PATCH", "DELETE"]],
+  [/^orders$/, ["GET", "POST"]],
+  [new RegExp("^orders/" + id + "$"), ["GET"]],
+  [new RegExp("^orders/" + id + "/cancel$"), ["POST"]],
+  [/^mcp\/tokens$/, ["POST"]],
+  [new RegExp("^mcp/tokens/" + id + "$"), ["DELETE"]],
+  [/^genie\/conversations$/, ["GET", "POST"]],
+  [new RegExp("^genie/conversations/" + id + "$"), ["GET"]],
+  [new RegExp("^genie/conversations/" + id + "/(?:messages|approve|turns/" + id + "/cancel)$"), ["POST"]],
+];
+
+async function proxy(request: Request, { params }: { params: Promise<{ path: string[] }> }) {
+  const { path } = await params;
+  const route = path.join("/");
+  if (!routes.some(([pattern, methods]) => pattern.test(route) && methods.includes(request.method))) {
+    return failure(404, "NOT_FOUND", "This action is unavailable.");
+  }
+  if (request.method !== "GET" && !sameOrigin(request)) {
+    return failure(403, "ORIGIN_REJECTED", "Open Twiggy to perform this action.");
+  }
+  try {
+    const auth = await authClient(request);
+    const session = auth ? (await auth.auth.getSession()).data.session : null;
+    if (!session) return failure(401, "UNAUTHENTICATED", "Sign in to continue.");
+    const requestUrl = new URL(request.url);
+    const target = new URL("/api/" + route + requestUrl.search, backendOrigin(process.env.TWIGGY_BACKEND_ORIGIN));
+    const body = request.method === "GET" || !request.body ? undefined : await request.text();
+    if (body && body.length > 16_384) return failure(413, "INPUT_TOO_LARGE", "This request is too large.");
+    const sse = /^genie\/conversations\/[^/]+\/(?:messages|approve)$/.test(route);
+    const upstream = await fetch(target, {
+      method: request.method,
+      headers: {
+        Authorization: "Bearer " + session.access_token,
+        Accept: sse ? "text/event-stream, application/json" : "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body,
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(sse ? 150_000 : 12_000)]),
+    });
+    const contentType = upstream.headers.get("content-type");
+    const turnId = upstream.headers.get("x-turn-id");
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: {
+        ...privateHeaders,
+        ...(contentType ? { "Content-Type": contentType } : {}),
+        ...(sse ? { "X-Accel-Buffering": "no" } : {}),
+        ...(turnId ? { "X-Turn-Id": turnId } : {}),
+      },
+    });
+  } catch {
+    return failure(503, "CONNECTION_INTERRUPTED", "Connection interrupted. Refresh your latest state before retrying.");
+  }
+}
+
+export { proxy as GET, proxy as POST, proxy as PATCH, proxy as DELETE };

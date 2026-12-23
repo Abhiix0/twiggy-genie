@@ -1,7 +1,4 @@
-import { Placeholder } from "../../../components/placeholder";
-
-export const metadata = { title: "Restaurant menu" };
-
-export default function RestaurantPage() {
-  return <Placeholder title="Restaurant menu" />;
+import { RestaurantPage } from "../../../components/discovery";
+export default async function Page({ params }: { params: Promise<{ id: string }> }) {
+  return <RestaurantPage id={(await params).id} />;
 }

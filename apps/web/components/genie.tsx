@@ -1,0 +1,298 @@
+"use client";
+
+import { ArrowUp, CalendarClock, CircleStop, List, Plus, ShoppingBag, WandSparkles } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { ApiError, api, errorText, request } from "../lib/api";
+import { inr, statusText, type Conversation, type Dish, type History, type Order, type Pending as PendingQuote, type Trace, type Turn } from "../lib/commerce";
+import { readGenieStream } from "../lib/stream";
+import { CartPanel } from "./cart-panel";
+import { QuoteDetails, useExpired } from "./checkout";
+import { useSession } from "./session";
+import { DishCard, GenieArt, Notice, PanelEmpty, Pending, Protected } from "./ui";
+
+const tools: Record<string, string> = {
+  search_restaurants: "Searching restaurants", get_menu: "Reading the menu", view_cart: "Checking your cart",
+  add_to_cart: "Adding to your cart", update_cart_item: "Updating quantity", remove_from_cart: "Removing a dish",
+  replace_cart_item: "Replacing a dish", clear_cart: "Clearing your cart", preview_order: "Preparing your quote",
+  place_order: "Submitting the order", track_order: "Checking your order", cancel_order: "Cancelling the order",
+};
+const stageLabel = { ordinary: "Approve this quote", budget: "Approve budget overage", high_value: "Confirm high-value order" } as const;
+const stageAction = { ordinary: "approve", budget: "approve_budget", high_value: "approve_high_value" } as const;
+const basePath = "genie/conversations";
+type Rec = Dish & { restaurant_name: string };
+type Draft = { user: string | null; text: string; tools: Trace[] };
+
+function ToolTrace({ traces }: { traces: Trace[] }) {
+  if (!traces.length) return null;
+  return <details className="tool-trace"><summary><List size={17} /> Tool activity ({traces.length})</summary>
+    <ul>{traces.map(({ sequence, name, duration_ms, outcome }) => <li key={sequence}>
+      <span>{tools[name] ?? "Checking commerce data"}</span><span>{outcome === "ok" ? "Complete" : outcome === "running" ? "Working…" : "Needs attention"}{duration_ms > 0 ? " · " + duration_ms + " ms" : ""}</span>
+    </li>)}</ul></details>;
+}
+
+function PendingApproval({ pending, busy, submit }: { pending: PendingQuote; busy: boolean; submit: (id: string, action: string) => void }) {
+  const { cart, profile } = useSession();
+  const expired = useExpired(pending.expires_at);
+  const stage = pending.stage;
+  const actionable = stage === "ordinary" || stage === "budget" || stage === "high_value";
+  const stale = (cart !== null && cart.version !== pending.quote.cart_version) ||
+    (profile !== null && profile.version !== pending.quote.profile_version);
+  return <section className="pending-quote panel" aria-label="Genie checkout approval">
+    <h2>{actionable ? stageLabel[stage] : "Checking placement outcome"}</h2>
+    <QuoteDetails quote={pending.quote} expires={pending.expires_at} />
+    {actionable && (expired || stale) && <Notice message="This quote is outdated. Ask Genie to preview your current cart again." />}
+    {actionable ? <div className="actions"><button className="button secondary" disabled={busy} onClick={() => submit(pending.preview_id, "reject")}>Dismiss quote</button>
+      <button className="button accent" disabled={busy || expired || stale} onClick={() => {
+        if (Date.now() < Date.parse(pending.expires_at)) submit(pending.preview_id, stageAction[stage]);
+      }}>{stageLabel[stage]}</button></div> :
+      <Link className="button secondary" href="/orders">Check order history</Link>}
+  </section>;
+}
+
+function ChatTurn({ turn }: { turn: Turn }) {
+  return <div className="turn">
+    {turn.user && <p className="bubble user">{turn.user}</p>}
+    {turn.assistant && <p className="bubble assistant">{turn.assistant}</p>}
+    {!turn.assistant && turn.status === "running" && <p className="bubble assistant">Waiting for the server to finish this turn.</p>}
+    <ToolTrace traces={turn.tools} />
+  </div>;
+}
+
+function Workspace() {
+  const session = useSession();
+  const [list, setList] = useState<Conversation[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [history, setHistory] = useState<History | null>(null);
+  const [overlay, setOverlay] = useState<Draft | null>(null);
+  const [liveCards, setLiveCards] = useState<Rec[]>([]);
+  const [liveStatus, setLiveStatus] = useState<Order | null>(null);
+  const [liveQuote, setLiveQuote] = useState<PendingQuote | null>(null);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [listing, setListing] = useState(true);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  const creation = useRef(false);
+  const selection = useRef<string | null>(null);
+  const activeTurn = useRef<string | null>(null);
+  const messages = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const requestCount = useRef(0);
+
+  const loadList = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const values = await api<Conversation[]>(basePath + "?limit=30", { signal });
+      if (signal?.aborted) return;
+      setList(values);
+      if (selection.current === null && values.length) {
+        selection.current = values[0].id;
+        setSelected(values[0].id);
+      }
+    } catch (error) {
+      if (!signal?.aborted) setProblem(errorText(error));
+    } finally { if (!signal?.aborted) setListing(false); }
+  }, []);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    void loadList(abort.signal);
+    return () => abort.abort();
+  }, [loadList]);
+
+  useEffect(() => {
+    if (!session.draft) return;
+    const draft = session.draft;
+    const id = window.setTimeout(() => { setInput(draft); session.setDraft(""); }, 0);
+    return () => window.clearTimeout(id);
+  }, [session.draft, session.setDraft]);
+
+  const loadHistory = useCallback(async (id: string, signal?: AbortSignal) => {
+    const count = ++requestCount.current;
+    try {
+      const value = await api<History>(basePath + "/" + id + "?limit=40", { signal });
+      if (count === requestCount.current && selection.current === id && !signal?.aborted) {
+        setHistory(value);
+        setLiveQuote(value.conversation.pending);
+      }
+    } catch (error) {
+      if (count === requestCount.current && selection.current === id && !signal?.aborted) setProblem(errorText(error));
+    } finally { if (count === requestCount.current && !signal?.aborted) setHistoryLoading(false); }
+  }, []);
+
+  useEffect(() => {
+    if (!selected) return;
+    const abort = new AbortController();
+    void loadHistory(selected, abort.signal);
+    return () => abort.abort();
+  }, [selected, loadHistory]);
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    const viewport = messages.current;
+    if (viewport && follow.current) viewport.scrollTop = viewport.scrollHeight;
+  }, [overlay, liveCards, liveQuote, liveStatus, history]);
+
+  const select = (id: string) => {
+    if (selection.current === id) return;
+    controller.current?.abort();
+    controller.current = null;
+    activeTurn.current = null;
+    follow.current = true;
+    selection.current = id;
+    setSelected(id); setBusy(false); setProblem(""); setHistory(null); setHistoryLoading(true);
+    setOverlay(null); setLiveCards([]); setLiveStatus(null); setLiveQuote(null);
+    void session.reloadCart();
+  };
+
+  const create = async () => {
+    if (creation.current || controller.current) return;
+    creation.current = true;
+    setCreating(true);
+    try {
+      const created = await api<Conversation>(basePath, { method: "POST", body: { title: "Meal planning" } });
+      setList((previous) => [created, ...previous]);
+      select(created.id);
+    } finally {
+      creation.current = false;
+      setCreating(false);
+    }
+  };
+
+  const stop = async () => {
+    const id = selection.current;
+    const turn = activeTurn.current;
+    const current = controller.current;
+    if (id && turn) {
+      try { await api(basePath + "/" + id + "/turns/" + turn + "/cancel", { method: "POST" }); }
+      catch { /* Abort and reconcile even if the cancel response was interrupted. */ }
+    }
+    current?.abort();
+  };
+
+  const start = async (text?: string, approve?: { preview_id: string; action: string }) => {
+    if (controller.current || creation.current) return;
+    const active = new AbortController();
+    controller.current = active;
+    follow.current = true;
+    setBusy(true); setProblem("");
+    let id = selection.current;
+    try {
+      if (!id) {
+        const created = await api<Conversation>(basePath, { method: "POST", body: { title: "Meal planning" }, signal: active.signal });
+        id = created.id;
+        selection.current = id;
+        setSelected(id); setList((previous) => [created, ...previous]);
+      }
+      const room = id;
+      setOverlay({ user: text ?? null, text: "", tools: [] });
+      if (text) setInput("");
+      const response = await request("/api/commerce/" + basePath + "/" + room + (approve ? "/approve" : "/messages"), {
+        method: "POST", body: { request_id: crypto.randomUUID(), ...(approve ?? { text }) }, signal: active.signal,
+      });
+      activeTurn.current = response.headers.get("x-turn-id");
+      await readGenieStream(response, room, (event) => {
+        if (controller.current !== active || selection.current !== room) return;
+        switch (event.type) {
+          case "text_delta":
+            setOverlay((value) => value ? { ...value, text: value.text + event.payload.delta } : value);
+            break;
+          case "tool_started":
+            setOverlay((value) => value ? { ...value, tools: [...value.tools, { sequence: event.payload.call_id, name: event.payload.name, duration_ms: 0, outcome: "running" }] } : value);
+            break;
+          case "tool_completed":
+            setOverlay((value) => value ? { ...value, tools: value.tools.map((step) => step.sequence === event.payload.call_id ?
+              { ...step, duration_ms: event.payload.duration_ms, outcome: event.payload.ok ? "ok" : event.payload.safe_summary } : step) } : value);
+            break;
+          case "recommendations":
+            setLiveCards(event.payload.items);
+            break;
+          case "cart_updated": session.acceptCart(event.payload); break;
+          case "confirmation_required": setLiveQuote(event.payload); break;
+          case "order_placed":
+          case "order_status":
+            setLiveStatus(event.payload);
+            if (event.type === "order_placed") setLiveQuote(null);
+            break;
+          case "error": setProblem(event.payload.message); break;
+        }
+      });
+    } catch (error) {
+      if (controller.current === active) setProblem(active.signal.aborted ?
+        "Generation stopped. Check conversation history and the cart before retrying." :
+        error instanceof ApiError ? errorText(error) : "The stream was interrupted. Check your cart and history before retrying.");
+    } finally {
+      if (controller.current === active) {
+        if (id && selection.current === id) await loadHistory(id);
+        await session.reloadCart();
+        if (controller.current === active) {
+          controller.current = null; activeTurn.current = null; setBusy(false);
+          setOverlay(null);
+          void loadList();
+        }
+      }
+    }
+  };
+
+  const send = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const text = input.trim();
+    if (text && !busy) void start(text);
+  };
+  const turns = history?.conversation.id === selected ? history.turns : [];
+  return <div className="genie-layout">
+    <section className="panel chat">
+      <header className="chat-heading"><GenieArt size={120} /><div><h1>Your wish, <em>my dish.</em></h1><p>Tell Genie what you’re craving.</p></div></header>
+      <div className="conversation-bar">
+        <label className="sr-only" htmlFor="conversation">Conversation history</label>
+        <select id="conversation" aria-label="Conversation history" value={selected ?? ""} onChange={(event) => select(event.target.value)} disabled={listing}>
+          <option value="" disabled>{listing ? "Loading conversations…" : "Choose a conversation"}</option>
+          {list.map((room) => <option key={room.id} value={room.id}>{room.title} · {new Date(room.updated_at).toLocaleString("en-IN", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</option>)}
+        </select>
+        <button className="button secondary small" disabled={busy || creating} onClick={() => void create().catch((error: unknown) => setProblem(errorText(error)))}><Plus size={17} /> New chat</button>
+      </div>
+      <div ref={messages} className="chat-content" aria-label="Conversation messages" tabIndex={0} onScroll={(event) => {
+        const viewport = event.currentTarget;
+        follow.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
+      }}>
+        {historyLoading && <Pending label="Loading conversation" />}
+        {!historyLoading && !turns.length && !overlay && <PanelEmpty title="What sounds good?">
+          <div className="actions">{["Something vegetarian under ₹500", "Find a quick dinner", "Show my cart"].map((hint) =>
+            <button className="button secondary small" key={hint} onClick={() => setInput(hint)}>{hint}</button>)}</div>
+        </PanelEmpty>}
+        {turns.map((turn) => <ChatTurn key={turn.id} turn={turn} />)}
+        {overlay && <div className="turn">
+          {overlay.user && <p className="bubble user">{overlay.user}</p>}
+          <p className="bubble assistant" aria-live="polite">{overlay.text || "Working on your request…"}</p>
+          <ToolTrace traces={overlay.tools} />
+        </div>}
+        {liveCards.length > 0 && <section className="stack compact-stack"><h2>From the catalogue</h2><div className="card-grid chat-cards">
+          {liveCards.map((dish) => <DishCard key={dish.dish_id} dish={dish} restaurant={dish.restaurant_name}
+            constraints={history?.conversation.constraints} disabled={busy || !history} />)}
+        </div><p className="help">Illustrative food imagery. Check listed allergens before ordering.</p></section>}
+        {liveQuote && <PendingApproval pending={liveQuote} busy={busy} submit={(preview_id, action) => void start(undefined, { preview_id, action })} />}
+        {liveStatus && <aside className="success-banner row between"><span>{statusText[liveStatus.status] ?? "Order updated"} · {inr(liveStatus.total_paise)}</span>
+          <Link href={"/orders/" + liveStatus.order_id}><CalendarClock size={17} /> Track order</Link></aside>}
+        {!liveStatus && history?.conversation.last_order_id && <Link className="button secondary small" href={"/orders/" + history.conversation.last_order_id}>View latest order</Link>}
+        <Notice message={problem} retry={selected ? () => { void loadHistory(selected); void session.reloadCart(); } : () => void loadList()} />
+      </div>
+      <form className="composer" onSubmit={send}>
+        <span className="icon-tile"><WandSparkles size={19} /></span>
+        <textarea aria-label="Message Genie" placeholder="Tell Genie what you crave…" value={input} rows={1} maxLength={2000}
+          onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault(); if (input.trim() && !busy) void start(input.trim());
+            }
+          }} />
+        {busy ? <button className="button primary round" type="button" aria-label="Stop generation" onClick={() => void stop()}><CircleStop size={20} /></button> :
+          <button className="button primary round" aria-label="Send message" disabled={creating || !input.trim()}><ArrowUp size={21} /></button>}
+      </form>
+      <button className="genie-cart-button button accent" onClick={() => session.setSheetOpen(true)}><ShoppingBag size={18} />
+        {session.cart ? "Open cart · " + inr(session.cart.total_paise) : "Open cart"}</button>
+    </section>
+    <div className="genie-aside"><CartPanel onReview={() => void start("Checkout")} /></div>
+  </div>;
+}
+
+export function GeniePage() { return <Protected><Workspace /></Protected>; }

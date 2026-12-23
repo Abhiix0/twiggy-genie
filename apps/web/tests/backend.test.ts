@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { backendIsHealthy, backendOrigin } from "../lib/backend.ts";
+import { backendIsHealthy, backendOrigin, mcpEndpoint } from "../lib/backend.ts";
 
 test("uses loopback by default and accepts a clean HTTPS origin", () => {
   assert.equal(backendOrigin(), "http://127.0.0.1:8000");
@@ -33,4 +33,12 @@ test("reports health only for a successful expected response", async () => {
   assert.equal(await backendIsHealthy(origin, async () => {
     throw new Error("simulated unavailable");
   }), false);
+});
+
+test("only exposes the exact MCP path on a clean, supported origin", () => {
+  assert.equal(mcpEndpoint(undefined), "http://127.0.0.1:8000/mcp");
+  assert.equal(mcpEndpoint("https://backend.example.org/mcp"), "https://backend.example.org/mcp");
+  for (const value of ["https://user:pass@example.org/mcp", "https://example.org/mcp/", "https://example.org/mcp?token=placeholder"]) {
+    assert.throws(() => mcpEndpoint(value));
+  }
 });

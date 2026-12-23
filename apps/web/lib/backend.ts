@@ -9,6 +9,15 @@ export function backendOrigin(value = localOrigin): string {
   return url.origin;
 }
 
+export function mcpEndpoint(value: string | undefined, backend?: string): string {
+  if (!value) return backendOrigin(backend) + "/mcp";
+  const url = URL.parse(value);
+  if (!url || value !== backendOrigin(url.origin) + "/mcp") {
+    throw new Error("TWIGGY_PUBLIC_MCP_URL must be a clean MCP URL ending in /mcp.");
+  }
+  return value;
+}
+
 export async function backendIsHealthy(
   value = process.env.TWIGGY_BACKEND_ORIGIN,
   request = fetch,
