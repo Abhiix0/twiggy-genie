@@ -1,0 +1,128 @@
+import asyncio
+import json
+import re
+from typing import Any
+
+from mcp import Client
+from pydantic import BaseModel, ValidationError
+
+from twiggy.commerce_mcp import (
+    McpCart,
+    McpMenu,
+    McpPlacement,
+    McpRestaurant,
+    MenuInput,
+    OrderInput,
+    RemoveItem,
+    UpdateItem,
+)
+from twiggy.errors import DomainError
+from twiggy.genie_provider import Payload, tool_definition
+from twiggy.mcp_smoke import connect as connect  # Shared official HTTP transport and URL guard.
+from twiggy.order_schemas import OrderView, Preview, PreviewInput
+from twiggy.schemas import AddItem, CatalogueFilters, Input, Page, ReplaceItem
+
+INPUTS: dict[str, type[Input]] = {
+    "search_restaurants": CatalogueFilters,
+    "get_menu": MenuInput,
+    "view_cart": Input,
+    "add_to_cart": AddItem,
+    "update_cart_item": UpdateItem,
+    "remove_from_cart": RemoveItem,
+    "replace_cart_item": ReplaceItem,
+    "clear_cart": PreviewInput,
+    "preview_order": PreviewInput,
+    "track_order": OrderInput,
+    "cancel_order": OrderInput,
+    "place_order": McpPlacement,
+}
+READS = {"search_restaurants", "get_menu", "view_cart", "track_order"}
+EDITS = {"add_to_cart", "update_cart_item", "remove_from_cart", "replace_cart_item", "clear_cart"}
+RESULTS: dict[str, type[BaseModel]] = {
+    "search_restaurants": Page[McpRestaurant],
+    "get_menu": McpMenu,
+    "preview_order": Preview,
+    "place_order": OrderView,
+    "track_order": OrderView,
+    "cancel_order": OrderView,
+    "view_cart": McpCart,
+    **dict.fromkeys(EDITS, McpCart),
+}
+
+
+def validated_arguments(name: str, arguments: Payload) -> Payload:
+    model = INPUTS.get(name)
+    if model is None:
+        raise DomainError(422, "TOOL_NOT_ALLOWED", "Genie cannot invoke that tool.")
+    try:
+        return model.model_validate_json(json.dumps(arguments), strict=True).model_dump(
+            mode="json", exclude_unset=True
+        )
+    except ValidationError, ValueError:
+        raise DomainError(
+            422, "INVALID_TOOL_ARGUMENTS", "The proposed tool arguments were invalid."
+        ) from None
+
+
+class McpBridge:
+    def __init__(self, client: Client, timeout: int) -> None:
+        self.client, self.timeout = client, timeout
+
+    async def definitions(self, allowed: set[str]) -> list[Payload]:
+        try:
+            async with asyncio.timeout(self.timeout):
+                result = await self.client.list_tools()
+        except Exception:
+            raise DomainError(
+                503, "MCP_UNAVAILABLE", "Commerce discovery did not complete."
+            ) from None
+        definitions = [
+            tool_definition(tool.name, tool.description or tool.name, tool.input_schema)
+            for tool in result.tools
+            if tool.name in allowed
+        ]
+        if {item["function"]["name"] for item in definitions} != allowed:
+            raise DomainError(503, "MCP_CONTRACT_CHANGED", "Some commerce tools are unavailable.")
+        return definitions
+
+    async def call(self, name: str, arguments: Payload) -> Payload:
+        arguments = validated_arguments(name, arguments)
+        try:
+            async with asyncio.timeout(self.timeout):
+                result = await self.client.call_tool(
+                    name, arguments, read_timeout_seconds=self.timeout
+                )
+        except Exception:
+            if name in READS:
+                raise DomainError(
+                    503, "MCP_UNAVAILABLE", "The commerce read did not complete."
+                ) from None
+            raise DomainError(
+                503, "WRITE_UNCERTAIN", "Check the current cart or order before retrying."
+            ) from None
+        content: Any = result.structured_content
+        if isinstance(content, dict) and result.is_error and content.get("ok") is False:
+            error = content.get("error")
+            if isinstance(error, dict) and isinstance(error.get("code"), str):
+                code = error["code"]
+                if re.fullmatch(r"[A-Z_]{1,64}", code):
+                    if code in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"} and name not in READS:
+                        raise DomainError(
+                            503,
+                            "WRITE_UNCERTAIN",
+                            "Check the current cart or order before retrying.",
+                        )
+                    raise DomainError(409, code, "Commerce could not apply that request.")
+        if isinstance(content, dict) and not result.is_error and content.get("ok") is True:
+            data = content.get("data")
+            if isinstance(data, dict):
+                try:
+                    return RESULTS[name].model_validate(data).model_dump(mode="json")
+                except ValidationError:
+                    pass
+        ambiguous = name not in READS
+        raise DomainError(
+            502,
+            "WRITE_UNCERTAIN" if ambiguous else "MCP_RESULT_INVALID",
+            "Commerce returned an unexpected response.",
+        )
