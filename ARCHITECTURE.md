@@ -1,0 +1,7 @@
+# Twiggy Genie architecture
+
+The [planned architecture and public API](docs/architecture.md) specify the modular FastAPI monolith, Next.js app router, PostgreSQL, Supabase Auth, official MCP SDK and authenticated SSE. The [P00 decision record](docs/p00-decisions.md) describes the current foundation.
+
+- **Web.** Next.js and TypeScript render the responsive shell. Home makes a server-side REST request to FastAPI liveness. The backend origin is server-side configuration. Fredoka, Plus Jakarta Sans and the purple/yellow design tokens follow the UI spec. Plain CSS and Node’s test runner keep the shell’s dependency surface small.
+- **API and database.** FastAPI owns liveness and readiness and initializes resources through its ASGI lifespan. Pydantic validates configuration and public response shapes. SQLAlchemy and Psycopg connect to PostgreSQL. Alembic establishes a tracked schema revision before P01 adds commerce tables. PostgreSQL is the integration target because later ownership, constraints, versioned carts and confirmation transactions depend on its relational and concurrency semantics.
+- **Development MCP.** The official SDK serves exact `/mcp` as an ASGI route beside FastAPI REST. A temporary bearer guard runs before SDK dispatch on every request. The parent lifespan runs the SDK session manager once. Stateless Streamable HTTP sends SSE frames on the tool-call response, and the SDK applies explicit Host and Origin allowlists.

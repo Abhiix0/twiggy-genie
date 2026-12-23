@@ -61,10 +61,11 @@ def read_rows(source, name, fields, expected_ids):
     rows = json.loads((source / f"{name}.json").read_text(encoding="utf-8"))
     require(isinstance(rows, list), f"{name}: expected JSON array")
     indexed = {}
+    id_type = type(next(iter(expected_ids)))
     for position, row in enumerate(rows, 1):
         require(isinstance(row, dict) and row.keys() == fields, f"{name}: invalid fields at row {position}")
         key = row["id"]
-        require(type(key) is type(next(iter(expected_ids))), f"{name}: invalid ID at row {position}")
+        require(type(key) is id_type, f"{name}: invalid ID at row {position}")
         require(key not in indexed, f"{name}: duplicate ID at row {position}")
         indexed[key] = row
     require(indexed.keys() == expected_ids, f"{name}: unexpected set of source IDs")
@@ -173,11 +174,11 @@ def audit(source, archive=None):
     spice = sorted({row["spice_level"] for row in dishes.values()})
     require(spice == list(range(6)), "expected observed spice levels 0 through 5")
 
-    untrusted = {}
+    untrusted_ids = set()
     for marker, expected in UNTRUSTED_MARKERS.items():
         actual = {key for key, row in restaurants.items() if marker in row["description"].casefold()}
         require(actual == expected, "known untrusted-description inventory changed")
-        untrusted[marker] = sorted(actual)
+        untrusted_ids.update(actual)
 
     pune_biryani = [
         row["id"] for row in dishes.values()
@@ -213,7 +214,7 @@ def audit(source, archive=None):
         "city_counts": {city: {"restaurants": count, "dishes": count * 25} for city, count in restaurant_counts.items()},
         "restaurants_open": sum(row["is_open"] for row in restaurants.values()),
         "spice_levels": spice,
-        "untrusted_description_ids": sorted(set().union(*UNTRUSTED_MARKERS.values())),
+        "untrusted_description_ids": sorted(untrusted_ids),
         "intent_anomalies": {"5": "No Pune biryani restaurant or dish", "6": "Spice House 7 absent; R007 is Dosa Junction 7"},
     }
 
