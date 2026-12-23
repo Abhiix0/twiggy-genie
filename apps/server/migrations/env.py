@@ -3,6 +3,7 @@ from alembic.runtime.environment import NameFilterParentNames, NameFilterType
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
+from twiggy import genie_models as _genie_models  # noqa: F401
 from twiggy.config import Settings
 from twiggy.models import SCHEMA
 from twiggy.order_models import Base
