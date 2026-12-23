@@ -29,7 +29,16 @@ class Settings(BaseSettings):
         "127.0.0.1:*",
     )
     groq_api_key: SecretStr | None = None
-    groq_model: Literal["openai/gpt-oss-20b"] = "openai/gpt-oss-20b"
+    groq_model: Literal["openai/gpt-oss-20b", "openai/gpt-oss-120b"] = "openai/gpt-oss-20b"
+    genie_mcp_url: str = "http://127.0.0.1:8000/mcp"
+    genie_provider_requests: int = Field(default=5, ge=1, le=10)
+    genie_tool_calls: int = Field(default=8, ge=2, le=20)
+    genie_turn_seconds: int = Field(default=45, ge=5, le=120)
+    genie_provider_seconds: int = Field(default=12, ge=1, le=30)
+    genie_tool_seconds: int = Field(default=6, ge=1, le=20)
+    genie_context_chars: int = Field(default=24000, ge=8000, le=64000)
+    genie_output_tokens: int = Field(default=512, ge=128, le=2048)
+    genie_concurrency: int = Field(default=4, ge=1, le=32)
     supabase_url: str | None = None
     supabase_audience: str = Field(default="authenticated", min_length=1, max_length=100)
     eval_token_ttl: int = Field(default=86_400, ge=60, le=604_800)
