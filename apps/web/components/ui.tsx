@@ -1,12 +1,13 @@
 "use client";
 
-import { ArrowRight, Clock3, Leaf, Plus, ShieldCheck, ShoppingBag, Star, X } from "lucide-react";
+import { ArrowRight, Clock3, Leaf, Plus, ShieldCheck, ShoppingBag, Star, Utensils, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, errorText } from "../lib/api";
 import { allergenLabels, inr, minutes, type CartConstraints, type Dish } from "../lib/commerce";
+import { dishImage } from "../lib/catalogue-images";
 import { useSession } from "./session";
 
 export function GenieArt({ size = 160 }: { size?: number }) {
@@ -17,8 +18,8 @@ export function Pending({ label = "Loading" }: { label?: string }) {
   return <div className="skeleton-grid" role="status" aria-label={label}>{[1, 2, 3].map((i) => <div key={i} className="skeleton" />)}</div>;
 }
 
-export function PanelEmpty({ title, children }: { title: string; children?: ReactNode }) {
-  return <section className="panel empty"><div className="icon-tile"><ShoppingBag size={22} /></div><h2>{title}</h2>{children}</section>;
+export function PanelEmpty({ title, children, art }: { title: string; children?: ReactNode; art?: ReactNode }) {
+  return <section className="panel empty">{art ?? <div className="icon-tile"><ShoppingBag size={22} /></div>}<h2>{title}</h2>{children}</section>;
 }
 
 export function Notice({ message, retry }: { message: string; retry?: () => void }) {
@@ -55,16 +56,15 @@ export function Modal({ title, children, close, sheet = false }: { title: string
   </dialog>;
 }
 
-export function FoodImage({ kind, className = "" }: { kind: string; className?: string }) {
-  const value = kind.toLowerCase();
-  const image = /dessert|rasmalai|custard|kheer/.test(value) ? "dessert" :
-    /paratha/.test(value) ? "paratha" : /dal /.test(value) ? "dal" :
-    /chole|street food|pav bhaji/.test(value) ? "chole" :
-    /chinese|noodle|manchurian/.test(value) ? "noodles" :
-    /south indian|dosa|idli|tiffin/.test(value) ? "dosa" :
-    /paneer|curry|north indian/.test(value) ? "curry" : "rice";
-  return <div aria-hidden="true" className={"food-image " + className}
-    style={{ backgroundImage: `url(/illustrations/${image}.webp)` }} />;
+export function CatalogueImage({ src, alt, className = "", sizes = "(max-width: 768px) 50vw, 320px", eager = false }: {
+  src: string | null; alt: string; className?: string; sizes?: string; eager?: boolean;
+}) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const available = src && failed !== src;
+  return <div className={"food-image " + className} data-artwork={available ? src : undefined}>
+    {available ? <Image src={src} alt={alt} fill sizes={sizes} loading={eager ? "eager" : "lazy"} onError={() => setFailed(src)} /> :
+      <Utensils aria-hidden="true" size={22} />}
+  </div>;
 }
 
 export function Dietary({ dish }: { dish: Pick<Dish, "veg_type" | "jain_friendly" | "allergens" | "spice_level"> }) {
@@ -115,7 +115,7 @@ export function AddDish({ dish, constraints, disabled }: { dish: Pick<Dish, "ava
 
 export function DishCard({ dish, restaurant, constraints, disabled }: { dish: Dish; restaurant?: string; constraints?: CartConstraints; disabled?: boolean }) {
   return <article className="dish-card panel">
-    <FoodImage kind={dish.name} />
+    <CatalogueImage src={dishImage(dish.dish_id)} alt={"Illustration of " + dish.name} />
     <div className="card-body">
       {restaurant && <div className="eyebrow">{restaurant}</div>}
       <h3>{dish.name}</h3>
@@ -130,11 +130,15 @@ export function ActionLink({ href, children, accent = false }: { href: string; c
   return <Link href={href} className={"button " + (accent ? "accent" : "secondary")}>{children}<ArrowRight size={17} /></Link>;
 }
 
-export function Checks({ checks }: { checks: { code: string; passed: boolean; message: string }[] }) {
+export function Checks({ checks, explicit = false }: { checks: { code: string; passed: boolean; message: string }[]; explicit?: boolean }) {
   if (!checks.length) return null;
   const failures = checks.filter((check) => !check.passed);
+  const passed = (code: string) => checks.some((check) => check.code === code && check.passed);
   return <div className="check-list">
-    {!failures.length && <span className="check good"><ShieldCheck size={16} />Cart meets your food preferences and active limits.</span>}
+    {passed("DIET_VIOLATION") && passed("ALLERGEN_CONFLICT") &&
+      <span className="check good"><ShieldCheck size={16} />Diet and listed allergen checks passed.</span>}
+    {explicit && passed("REQUEST_BUDGET_EXCEEDED") && passed("ETA_EXCEEDED") &&
+      <span className="check good"><ShieldCheck size={16} />Explicit request limits satisfied.</span>}
     {failures.map(({ code, message }) => <span key={code} className="check warn"><ShieldCheck size={16} />{message}</span>)}
   </div>;
 }

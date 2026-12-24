@@ -2,6 +2,7 @@
 
 import { ArrowUp, CalendarClock, CircleStop, List, Plus, ShoppingBag, WandSparkles } from "lucide-react";
 import Link from "next/link";
+import Image from "next/image";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, api, errorText, request } from "../lib/api";
 import { inr, statusText, type Conversation, type Dish, type History, type Order, type Pending as PendingQuote, type Trace, type Turn } from "../lib/commerce";
@@ -257,7 +258,9 @@ function Workspace() {
         follow.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
       }}>
         {historyLoading && <Pending label="Loading conversation" />}
-        {!historyLoading && !turns.length && !overlay && <PanelEmpty title="What sounds good?">
+        {!historyLoading && !turns.length && !overlay && <PanelEmpty title="What sounds good?" art={
+          <Image className="genie-empty-art" src="/food/decor/veggie-friends.webp" alt="" width={896} height={600} sizes="150px" />
+        }>
           <div className="actions">{["Something vegetarian under ₹500", "Find a quick dinner", "Show my cart"].map((hint) =>
             <button className="button secondary small" key={hint} onClick={() => setInput(hint)}>{hint}</button>)}</div>
         </PanelEmpty>}

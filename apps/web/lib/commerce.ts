@@ -31,6 +31,7 @@ export type Restaurant = {
 export type Page<T> = { items: T[]; total_count: number; limit: number; offset: number; has_more: boolean };
 export type Menu = { restaurant: Restaurant; menu: Page<Dish> };
 export type Check = { code: string; passed: boolean; message: string };
+type ActiveLimits = { max_total_paise: number | null; max_eta_minutes: number | null };
 export type Line = {
   dish_id: string; name: string; quantity: number; unit_price_paise: number; line_total_paise: number;
   veg_type: Dish["veg_type"]; allergens: Allergen[]; jain_friendly: boolean;
@@ -40,11 +41,13 @@ export type Cart = {
   items: { dish: Dish; quantity: number; line_total_paise: number }[];
   total_paise: number; default_budget_paise: number; request_budget_paise: number | null;
   budget_remaining_paise: number; eta_minutes: number | null; checks: Check[];
+  active_constraints?: ActiveLimits;
   requires_budget_override: boolean; requires_high_value_confirmation: boolean;
 };
 export type Quote = {
   cart_version: number; profile_version: number; restaurant_name: string; delivery_address: Address;
   items: Line[]; total_paise: number; eta_minutes: number; default_budget_paise: number;
+  active_constraints?: ActiveLimits;
   checks: Check[]; requires_budget_override: boolean; requires_high_value_confirmation: boolean;
 };
 export type Preview = Quote & { confirmation_id: string; expires_at: string };

@@ -8,9 +8,9 @@ import { api, errorText, query } from "../lib/api";
 import { allergenLabels, cuisines, diets, inr, minutes, statusText, type Menu, type Order, type Page, type Restaurant } from "../lib/commerce";
 import { CartPanel } from "./cart-panel";
 import { useSession } from "./session";
-import { ActionLink, DishCard, FoodImage, GenieArt, Notice, PanelEmpty, Pending, Protected } from "./ui";
+import { cuisineImage, restaurantImages } from "../lib/catalogue-images";
+import { ActionLink, CatalogueImage, DishCard, GenieArt, Notice, PanelEmpty, Pending, Protected } from "./ui";
 
-const cuisineIcons = ["🍚", "🍛", "🥘", "🍜", "🥟", "🥗", "🍮", "🐟"];
 const suggestions = ["Something spicy under ₹300", "Vegetarian and no peanuts", "Dinner within 30 minutes", "North Indian dinner"];
 
 export function GenieHero({ guest = false }: { guest?: boolean }) {
@@ -136,10 +136,12 @@ function Browse({ restaurantId }: { restaurantId?: string }) {
     <div className="stack browse-main">
       {!restaurantId && <GenieHero />}
       {restaurantId && menu && <div className="restaurant-hero">
-        <FoodImage kind={menu.restaurant.cuisine} />
+        <CatalogueImage src={restaurantImages(menu.restaurant.restaurant_id).cover} alt={"Illustrative " + menu.restaurant.cuisine + " spread"}
+          sizes="(max-width: 850px) 100vw, 1000px" eager />
         <div className="restaurant-copy">
           <Link className="button light small" href="/"><ArrowLeft size={16} /> Restaurants</Link>
-          <h1>{menu.restaurant.name}</h1>
+          <div className="restaurant-identity row"><CatalogueImage src={restaurantImages(menu.restaurant.restaurant_id).badge}
+            alt="" className="restaurant-badge" sizes="64px" /><h1>{menu.restaurant.name}</h1></div>
           <div className="facts"><span>{menu.restaurant.cuisine}</span><span><Star size={17} className="star" />{menu.restaurant.rating.toFixed(1)}</span>
             <span><Clock3 size={17} />{minutes(menu.restaurant.min_eta_minutes)}</span><span className={"chip " + (menu.restaurant.is_open ? "good" : "warn")}>{menu.restaurant.is_open ? "Open" : "Closed"}</span></div>
           <button className="button hero-secondary small" onClick={() => {
@@ -150,8 +152,8 @@ function Browse({ restaurantId }: { restaurantId?: string }) {
       </div>}
       {!restaurantId && <section><div className="row between"><h2>Explore by cuisine</h2>
         {cuisine && <button className="text-button" onClick={() => { setCuisine(""); setOffset(0); }}>Show all cuisines</button>}</div>
-        <div className="cuisine-grid">{cuisines.map((value, index) => <button key={value} aria-pressed={cuisine === value} onClick={() => { setCuisine(cuisine === value ? "" : value); setOffset(0); }}>
-          <span aria-hidden="true">{cuisineIcons[index]}</span>{value}</button>)}</div></section>}
+        <div className="cuisine-grid">{cuisines.map((value) => <button key={value} aria-pressed={cuisine === value} onClick={() => { setCuisine(cuisine === value ? "" : value); setOffset(0); }}>
+          <CatalogueImage src={cuisineImage(value)} alt="" className="cuisine-thumb" sizes="60px" />{value}</button>)}</div></section>}
       <FilterBar menu={Boolean(restaurantId)} apply={apply} />
       <section aria-busy={loading} className="stack">
         <div className="row between"><h2>{restaurantId ? "Menu" : cuisine || "Nearby restaurants"}</h2>
@@ -175,10 +177,12 @@ function Browse({ restaurantId }: { restaurantId?: string }) {
 }
 
 function RestaurantCard({ restaurant }: { restaurant: Restaurant }) {
+  const art = restaurantImages(restaurant.restaurant_id);
   return <article className="panel restaurant-card">
-    <FoodImage kind={restaurant.cuisine} /><div className="card-body">
+    <CatalogueImage src={art.cover} alt={"Illustrative " + restaurant.cuisine + " spread"} /><div className="card-body">
       <div className="row between"><span className="eyebrow">{restaurant.cuisine}</span><span className="chip good">Open</span></div>
-      <h3><Link href={"/restaurants/" + restaurant.restaurant_id}>{restaurant.name}</Link></h3>
+      <div className="restaurant-identity row"><CatalogueImage src={art.badge} alt="" className="restaurant-badge" sizes="40px" />
+        <h3><Link href={"/restaurants/" + restaurant.restaurant_id}>{restaurant.name}</Link></h3></div>
       <div className="facts"><span><Star size={15} className="star" />{restaurant.rating.toFixed(1)}</span><span><Clock3 size={15} />{minutes(restaurant.min_eta_minutes)}</span>
         <span><MapPin size={15} />{restaurant.distance_km.toFixed(1)} km</span></div>
       {restaurant.matching_dishes[0] && <p className="restaurant-dish">{restaurant.matching_dishes[0].name}</p>}

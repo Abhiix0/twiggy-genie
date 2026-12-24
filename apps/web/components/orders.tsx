@@ -4,11 +4,13 @@ import { Check, Clock3, MapPin, ShoppingBag, Truck, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { api, errorText } from "../lib/api";
 import { clockTime, inr, lifecycle, minutes, statusText, type Order, type Page } from "../lib/commerce";
 import { ScreenTitle } from "./discovery";
 import { useSession } from "./session";
-import { ActionLink, FoodImage, Modal, Notice, PanelEmpty, Pending, Protected } from "./ui";
+import { dishImage } from "../lib/catalogue-images";
+import { ActionLink, CatalogueImage, Modal, Notice, PanelEmpty, Pending, Protected } from "./ui";
 
 export function Timeline({ order }: { order: Order }) {
   return <ol className="timeline" aria-label="Order lifecycle">
@@ -40,9 +42,10 @@ function History() {
     <ScreenTitle title="Your orders">Track current orders and revisit earlier meals.</ScreenTitle>
     <Notice message={error} retry={() => setRetry((value) => value + 1)} />
     {!orders && !error && <Pending label="Loading orders" />}
-    {orders?.items.length === 0 && <PanelEmpty title="No orders yet"><ActionLink href="/" accent>Discover your next meal</ActionLink></PanelEmpty>}
+    {orders?.items.length === 0 && <PanelEmpty title="No orders yet"><p>Your orders and delivery updates will appear here.</p><ActionLink href="/" accent>Discover your next meal</ActionLink></PanelEmpty>}
     <div className="order-grid">{orders?.items.map((order) => <article className="panel order-card" key={order.order_id}>
-      <div className="row between"><span className="icon-tile"><ShoppingBag size={20} /></span><span className={order.status === "CANCELLED" ? "chip warn" : "chip purple-chip"}>{statusText[order.status]}</span></div>
+      <div className="row between">{order.items[0] ? <CatalogueImage src={dishImage(order.items[0].dish_id)} alt="" className="line-thumb" sizes="56px" /> :
+        <span className="icon-tile"><ShoppingBag size={20} /></span>}<span className={order.status === "CANCELLED" ? "chip warn" : "chip purple-chip"}>{statusText[order.status]}</span></div>
       <h2>{order.restaurant_name}</h2><p>{order.items.map((line) => line.quantity + " × " + line.name).join(", ")}</p>
       <div className="row between"><strong>{inr(order.total_paise)}</strong><ActionLink href={"/orders/" + order.order_id}>View order</ActionLink></div>
     </article>)}</div>
@@ -112,7 +115,7 @@ function Detail({ id }: { id: string }) {
       <section className="panel form-panel">
         <h2>Order summary</h2>
         <ul className="quote-lines">
-          {order.items.map((line) => <li key={line.dish_id} className="row between"><span>{line.quantity} × {line.name}</span><strong>{inr(line.line_total_paise)}</strong></li>)}
+          {order.items.map((line) => <li key={line.dish_id} className="row between"><span className="row"><CatalogueImage src={dishImage(line.dish_id)} alt="" className="line-thumb" sizes="48px" />{line.quantity} × {line.name}</span><strong>{inr(line.line_total_paise)}</strong></li>)}
         </ul>
         <div className="row between total"><span>Total</span><strong>{inr(order.total_paise)}</strong></div>
         {order.delivery_address && <p className="row"><MapPin size={17} />{order.delivery_address.address_text}</p>}
@@ -125,7 +128,8 @@ function Detail({ id }: { id: string }) {
       <section className="panel tracking-panel">
         <div className="tracking-hero"><div><div className="row"><Truck size={23} /><h2>Order tracking</h2></div>
           <strong>{order.status === "DELIVERED" || order.status === "CANCELLED" ? statusText[order.status] : minutes(order.remaining_minutes)}</strong>
-          {order.status !== "DELIVERED" && order.status !== "CANCELLED" && <p>{statusText[order.status]}</p>}</div><FoodImage kind={order.items[0]?.name ?? "rice"} /></div>
+          {order.status !== "DELIVERED" && order.status !== "CANCELLED" && <p>{statusText[order.status]}</p>}</div>
+          <Image className="delivery-scooter" src="/food/decor/delivery-scooter.webp" alt="" width={896} height={600} sizes="(max-width: 768px) 140px, 230px" /></div>
         <Timeline order={order} />
       </section>
     </div>}
@@ -134,6 +138,9 @@ function Detail({ id }: { id: string }) {
     </Modal>}
     {repeat && <Modal title="Reorder these dishes?" close={() => { if (!pending) setRepeat(false); }}>
       <p>Use an empty cart. Each dish is checked against today’s price, availability and your food preferences before it is added.</p>
+      {order && <ul className="quote-lines">{order.items.map((line) => <li key={line.dish_id} className="row">
+        <CatalogueImage src={dishImage(line.dish_id)} alt="" className="line-thumb" sizes="48px" />{line.quantity} × {line.name}
+      </li>)}</ul>}
       <Notice message={repeatError} />
       <div className="actions"><Link className="button secondary" href="/cart">Review current cart</Link>
         {!repeatError && <button className="button accent" disabled={pending} onClick={() => void repeatOrder()}>Add these dishes</button>}</div>

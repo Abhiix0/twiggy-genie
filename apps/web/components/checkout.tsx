@@ -6,10 +6,11 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api, errorText } from "../lib/api";
 import { inr, minutes, statusText, type Order, type Page, type Preview, type Quote } from "../lib/commerce";
+import { dishImage } from "../lib/catalogue-images";
 import { CartPanel } from "./cart-panel";
 import { ScreenTitle } from "./discovery";
 import { useSession } from "./session";
-import { ActionLink, Checks, FoodImage, Modal, Notice, PanelEmpty, Protected } from "./ui";
+import { CatalogueImage, Checks, Modal, Notice, Protected } from "./ui";
 
 export function QuoteDetails({ quote, expires }: { quote: Quote; expires: string }) {
   return <div className="stack compact-stack">
@@ -18,12 +19,14 @@ export function QuoteDetails({ quote, expires }: { quote: Quote; expires: string
       <div className="facts"><span><MapPin size={16} />{quote.delivery_address.address_text}</span><span><Clock3 size={16} />{minutes(quote.eta_minutes)}</span></div>
     </div>
     <ul className="quote-lines">
-      {quote.items.map((line) => <li className="row between" key={line.dish_id}><span>{line.quantity} × {line.name}</span><strong>{inr(line.line_total_paise)}</strong></li>)}
+      {quote.items.map((line) => <li className="row between" key={line.dish_id}><span className="row"><CatalogueImage src={dishImage(line.dish_id)} alt="" className="line-thumb" sizes="48px" />{line.quantity} × {line.name}</span><strong>{inr(line.line_total_paise)}</strong></li>)}
     </ul>
     <div className="row between total"><span>Order total</span><strong>{inr(quote.total_paise)}</strong></div>
-    {quote.requires_budget_override && <div className="check warn"><AlertTriangle size={18} /> Above default budget by {inr(quote.total_paise - quote.default_budget_paise)}.</div>}
+    {quote.requires_budget_override && <div className="check warn"><AlertTriangle size={18} />
+      <span>Above your default budget by <strong>{inr(quote.total_paise - quote.default_budget_paise)}</strong>. Separate approval is required.</span>
+    </div>}
     {quote.requires_high_value_confirmation && <div className="check warn"><ShieldCheck size={18} /> A separate high-value confirmation is required.</div>}
-    <Checks checks={quote.checks} />
+    <Checks checks={quote.checks} explicit={quote.active_constraints?.max_total_paise != null || quote.active_constraints?.max_eta_minutes != null} />
     <small className="muted">Quote expires at {new Date(expires).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", second: "2-digit" })}.</small>
   </div>;
 }
@@ -98,7 +101,7 @@ function ManualCheckout() {
     } finally { setBusy(false); gate.current = false; }
   };
 
-  return <>
+  return <div className="checkout-shell">
     <ScreenTitle title="Checkout">Review your cart and delivery details.</ScreenTitle>
     <Notice message={problem} />
     {uncertain && <div className="notice stack compact-stack"><p>Check <Link href="/orders">order history</Link> before trying to submit again.</p>
@@ -109,9 +112,8 @@ function ManualCheckout() {
       <aside className="panel form-panel">
         <div className="icon-tile"><MapPin /></div><h2>Delivery details</h2>
         <p>{profile?.address_text}</p>
-        <p>{profile?.coordinate_source === "demo_city_center" ? "Simulated city-centre location" : profile?.city}</p>
-        <Link className="text-button" href="/profile">Edit delivery details <ArrowRight size={17} /></Link>
-        <div className="food-feature"><FoodImage kind={cart?.items[0]?.dish.name ?? "rice"} /><span>Illustrative food imagery</span></div>
+        <p>{profile?.coordinate_source === "demo_city_center" ? "Approximate ETA from the city centre" : "ETA from your saved location"}</p>
+        <Link className="text-button" href="/profile#delivery-location">Edit delivery details <ArrowRight size={17} /></Link>
       </aside>
     </div>
     {preview && <Modal title={stage === "budget" ? "Approve budget overage" : stage === "high" ? "Confirm high-value order" : "Review your order"}
@@ -126,8 +128,7 @@ function ManualCheckout() {
       </div>
     </Modal>}
     {busy && !preview && <p role="status">Getting your latest quote…</p>}
-    {cart?.items.length === 0 && <PanelEmpty title="Ready when you are"><ActionLink href="/">Browse nearby restaurants</ActionLink></PanelEmpty>}
-  </>;
+  </div>;
 }
 
 export function CheckoutPage() { return <Protected><ManualCheckout /></Protected>; }

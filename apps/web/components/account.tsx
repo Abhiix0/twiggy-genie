@@ -136,7 +136,7 @@ function ProfileForm({ profile, onboarding }: { profile: Profile | null; onboard
             <div className="row location-choice"><button type="button" className="button secondary" disabled={working || locating} onClick={locate}><LocateFixed size={18} />Use my current location</button>
               <button type="button" className="text-button" disabled={working} onClick={approximate}>Use approximate city centre</button></div>
             <p className="help" role="status">{locationStatus || (pin ? "ETA uses your saved location. Check that the address matches it." : "Approximate ETA uses the selected city centre.")}</p>
-            <label>Delivery city<select name="city" value={city} onChange={(event) => {
+            <label><span id="delivery-city-label">Delivery city</span><select name="city" aria-labelledby="delivery-city-label" value={city} onChange={(event) => {
               approximate(); setCity(event.target.value as City);
             }}>{cities.map((value) => <option key={value}>{value}</option>)}</select></label>
             <label>Delivery address<textarea name="address" autoComplete="street-address" maxLength={300}
@@ -144,7 +144,7 @@ function ProfileForm({ profile, onboarding }: { profile: Profile | null; onboard
           </div>
         </fieldset>
         <div className="form-grid">
-          <label>Diet<select name="diet" required defaultValue={profile?.diet ?? ""}>
+          <label><span id="profile-diet-label">Diet</span><select name="diet" aria-labelledby="profile-diet-label" required defaultValue={profile?.diet ?? ""}>
             <option value="" disabled>Choose your diet</option>
             {Object.entries(diets).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <label>Default order budget (₹)<input name="budget" type="number" min="0" max="1000000000" step="1" required defaultValue={(profile?.default_budget_paise ?? 50_000) / 100} /></label>
