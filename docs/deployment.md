@@ -40,10 +40,11 @@ SUPABASE_AUDIENCE=authenticated
 
 Set `DATABASE_URL` as an ignored environment secret on the authorized operator machine. Back up existing application data before migrations. Apply the migration and seed before routing traffic to the new backend. Migrations and repeat seeding do not recreate existing Supabase Auth users. On first sign-in after upgrade, the backend still resolves the signed subject to the existing Twiggy identity and prompts for a profile only if needed. Never import real auth accounts through the catalogue seed.
 
-For a Windows operator checkout, keep the owner URI in `.local/supabase-database-url` and the downloaded CA in `.local/supabase-ca.crt`. Leave `.env` and `compose.yaml` pointing at local development. In a dedicated PowerShell session at the checkout root, load the owner DSN without displaying it. Use the exact Session pooler URI with the password already percent-encoded in the file. Replace the placeholders when configuring the hosted service itself.
+For a Windows operator checkout, keep the owner URI in `.local/supabase-database-url` (or its `.txt` variant) and the downloaded CA in `.local/supabase-ca.crt`. Leave `.env` and `compose.yaml` pointing at local development. In a dedicated PowerShell session at the checkout root, load the owner DSN without displaying it. Use the exact Session pooler URI with the password already percent-encoded in the file. The runtime DSN for Render uses the separate backend role.
 
 ```powershell
-$rawDsn = (Get-Content -LiteralPath .local/supabase-database-url -Raw).Trim()
+$uriFile = if (Test-Path -LiteralPath .local/supabase-database-url) { '.local/supabase-database-url' } else { '.local/supabase-database-url.txt' }
+$rawDsn = (Get-Content -LiteralPath $uriFile -Raw).Trim()
 $caPath = [uri]::EscapeDataString((Resolve-Path -LiteralPath .local/supabase-ca.crt).Path)
 $baseDsn = ($rawDsn -split '\?', 2)[0] -replace '^postgres(?:ql)?(?:\+psycopg)?://', 'postgresql+psycopg://'
 $env:DATABASE_URL = "$baseDsn`?sslmode=verify-full&sslrootcert=$caPath"
@@ -101,8 +102,8 @@ Set the Render service root to `apps/server`, `PYTHON_VERSION=3.14.2` and `UV_VE
 ```sh
 # Build
 uv sync --locked --no-dev
-# Start
-uv run --locked --no-dev python -m twiggy.serve
+# Start on Render's assigned hostname
+MCP_ALLOWED_HOSTS="[\"${RENDER_EXTERNAL_HOSTNAME:?}\",\"127.0.0.1:*\"]" uv run --locked --no-dev python -m twiggy.serve
 ```
 
 ```dotenv
