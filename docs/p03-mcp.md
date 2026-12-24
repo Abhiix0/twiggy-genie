@@ -81,4 +81,4 @@ uv run --locked python -m twiggy.mcp_smoke --url "$publicOrigin/mcp" --order
 curl.exe -i -X POST "$publicOrigin/mcp"
 ```
 
-Repeat the read-only run after at least 16 idle minutes, and again warm. Compare elapsed time, protocol and content type. Then restart the app and check that fresh authenticated connections work and a previously stored order remains visible to its owner. Only run the order variant on an authorized evaluator deployment and keep tokens, confirmation IDs, and addresses out of shared transcripts. Public verification has not been run.
+Repeat the read-only run after at least 16 idle minutes, and again warm. Compare elapsed time, protocol and content type. Then restart the app and check that fresh authenticated connections work and a previously stored order remains visible to its owner. Only run the order variant on an authorized evaluator deployment and keep tokens, confirmation IDs, and addresses out of shared transcripts. The [P08 public verification](p08-report.md#final-public-acceptance) records the official SDK results and readiness of the deployed endpoint.

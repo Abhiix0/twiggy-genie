@@ -10,9 +10,16 @@ P06.6 adds deterministic compound allergen handling and PostgreSQL-backed evalua
 
 ## Production acceptance
 
-The public web app is at [twiggy-genie-rho-ecru.vercel.app](https://twiggy-genie-rho-ecru.vercel.app) and the API is at [twiggy-genie-api-ua19.onrender.com](https://twiggy-genie-api-ua19.onrender.com). Production acceptance is pending. Vercel reports sign-in unconfigured, and Render responds to liveness but returns HTTP 503 from database readiness. The [production acceptance report](docs/p08-report.md) has the observed results and configuration checks. The latest verified hosted CI passed `server`, `web`, `browser` and `secrets` for `98b6c4c`. [GitHub Actions run](https://github.com/Abhiix0/twiggy-genie/actions/runs/51630632074)
+The public web app is at [twiggy-genie-rho-ecru.vercel.app](https://twiggy-genie-rho-ecru.vercel.app) and the API is at [twiggy-genie-api-ua19.onrender.com](https://twiggy-genie-api-ua19.onrender.com). Public liveness, database readiness, evaluator token issuance, authenticated MCP and the provider-free Genie event stream passed. The Vercel sign-in and signup forms are enabled. Hosted sign-in with the disposable account and public live-model behavior remain under verification. See the [production acceptance report](docs/p08-report.md#final-public-acceptance) for evidence and limitations. [Successful hosted CI run on `f7e5e4d`](https://github.com/Abhiix0/twiggy-genie/actions/runs/51649190754)
 
-External evaluators mint a fresh bearer with `POST /api/eval/token` and send `Authorization: Bearer <token>` to the public backend's exact [MCP endpoint](https://twiggy-genie-api-ua19.onrender.com/mcp). Authenticated public MCP remains pending the readiness check. See the [official SDK smoke command and client configuration](docs/p03-mcp.md).
+External evaluators mint a fresh bearer with `POST /api/eval/token` and send `Authorization: Bearer <token>` to the public backend's exact [MCP endpoint](https://twiggy-genie-api-ua19.onrender.com/mcp). The official SDK discovered all eight mandatory tools on the public service. [SDK smoke command and client configuration](docs/p03-mcp.md)
+
+The token request accepts `{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}`. An external MCP client uses Streamable HTTP with the endpoint above and the returned bearer. This read-only smoke command mints its own evaluator token and lists tools, searches the catalogue and opens a menu.
+
+```powershell
+Set-Location apps/server
+uv run --locked python -m twiggy.mcp_smoke --url https://twiggy-genie-api-ua19.onrender.com/mcp
+```
 
 ## Evaluation status
 

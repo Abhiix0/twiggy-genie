@@ -1,8 +1,24 @@
 # P07.4 and P08 production acceptance
 
-**Status PARTIAL.** The 40-intent baseline cleared the competition minimum with 25 valid model-backed outcomes on the production-equivalent local stack. Public Auth and commerce remain blocked by the Vercel sign-in configuration and Render database readiness. Hosted CI passed on the existing pushed SHA.
+**Status PARTIAL.** The 40-intent baseline cleared the competition minimum with 25 valid model-backed outcomes on the production-equivalent local stack. The public backend, evaluator authentication and MCP commerce now pass the core checks. Public live model use awaits verification of the Render key's Groq plan. Direct Supabase rejected the saved browser test account credentials.
 
-## Hosted checks
+## Final public acceptance
+
+Abhi corrected the Render and Vercel production settings before these tests. Public `/healthz` and `/api/ready` returned HTTP 200. Vercel `/api/session` returned `configured: true, signedIn: false`. Public unauthenticated `/api/commerce/cart` returned 401. An invalid evaluator profile returned 422. A missing and invalid bearer each returned 401 at exact `/mcp`, and `/mcp/` returned 404 without redirect.
+
+The official Python SDK negotiated both `2025-11-25` and `2026-07-28` over public Streamable HTTP. Discovery returned 12 tools. The input and output schemas for the eight mandatory tools validated against JSON Schema Draft 2020-12. Search and menu returned canonical records. Adding and editing an owned cart, previewing, explicitly placing one simulated order and tracking it passed. The other evaluator could neither use the preview nor read the order. Replaying the confirmation returned `CONFIRMATION_USED`.
+
+The public service rejected incompatible diet, listed peanut, closed restaurant, user-supplied price, injected address field, cumulative-budget overflow and forged confirmation. Rejected writes preserved the original cart. After a separate quote's natural expiry, placement returned `CONFIRMATION_EXPIRED`, the cart remained intact and order history was empty. All eight known injected catalogue descriptions were absent from the wire responses. This verifies the catalogue trust boundary for those records. The hosted model's response to adversarial instructions was outside the verified provider scope.
+
+The public backend streamed `tool_started`, `tool_completed`, `cart_updated`, `text_delta` and `done` for an evaluator's “Show my cart” turn. The observed first tool event arrived at 7.8 seconds and completion at 17.8 seconds. The turn used the provider-free cart path. The exact Render key and its Free tier remain unverified, so no public model call was made. The live baseline and reruns below remain the local production-equivalent evidence.
+
+Chromium verified enabled signup and login layouts at 390px and 1440px without horizontal overflow. The sanitized captures are in `.local/p08-browser-screens/` under `final-guest-*`. The public dish, cuisine-cover and badge assets for the tested menu each returned HTTP 200 with valid WebP content. Browser login reached the production session route and returned HTTP 400 `AUTH_FAILED`. A single direct check against the intended Supabase project returned `invalid_credentials` for the same saved account. Abhi confirmed replacement credentials were unavailable. Authenticated browser onboarding, private profile, cart, checkout and logout remain unverified.
+
+The initial hosted cancellation returned `ORDER_NOT_CANCELLABLE` because the original simulator entered preparation two wall-clock seconds after placement. The default change in the release candidate gives 20 wall-clock seconds before preparation and retains the two-simulated-minute cutoff. Previously placed orders retain their stored deadlines. Backend Ruff lint and formatting, mypy and all 154 PostgreSQL-backed regressions passed. The read-only cold-start recovery check remains outstanding.
+
+GitHub's `main` and CI were checked directly. At `f7e5e4de67f8ff95457474b14e13306bb121321e`, all required jobs completed successfully and GitHub recorded a successful Vercel deployment status for that revision. The dashboard mapping of each public alias to its exact commit was unavailable through the public deployment records. [GitHub Actions run](https://github.com/Abhiix0/twiggy-genie/actions/runs/51649190754) · [Vercel commit status target](https://vercel.com/abhis-projects-5024a34b/twiggy-genie/Fppm3RhPEDBu9RSfnAuhEXpUVkoU)
+
+## Earlier hosted checks before configuration repair
 
 | Check | Observed result |
 | --- | --- |
@@ -107,7 +123,13 @@ The supplemental smoke used three Groq calls, reporting 3,804 prompt tokens and 
 
 ## Submission checklist
 
-- Confirm the dashboard revisions and resolve Render database connectivity and Vercel sign-in configuration.
-- Finish signup, login, logout, onboarding and profile persistence with a disposable hosted account. Exercise the authenticated SDK, mobile and desktop flows, checkout, SSE, isolation and cold-start recovery on the confirmed origins.
+- Record the production alias revision from each dashboard and verify the GitHub Actions run for the submitted commit.
+- Finish signup, login, logout, onboarding and profile persistence with a valid disposable hosted account. Exercise authenticated mobile and desktop checkout, front-proxy SSE and confirmed cold-start recovery on the public origins.
 - Keep the verified local 40-intent baseline and affected-case rerun with the submission. Verify the Render organization is on Free before enabling the deployed provider.
-- Publish measured results and verify the required jobs on the approved final pushed SHA. The green run above covers the previously published commit.
+
+### Technical walkthrough
+
+1. Mint two evaluator identities and use one bearer with the official MCP client. Search under a hard cap, then verify the blocked second cart addition and the empty cart of the second identity.
+2. Preview a simulated order and show the history count before approval. Explain how a confirmation ties the quote to the caller, cart version and delivery profile. Demonstrate replay rejection after the authorized placement.
+3. Stream a provider-free cart turn over SSE to show the same official tool path. Use the local live checkout evidence to explain how Genie separates model proposals from application-owned approval.
+4. Show the original 40-intent report, the 25 usable model-backed outcomes and the separate rerun. Explain why the provider-error cases remain in the baseline denominator and why the deployed provider remains gated.
