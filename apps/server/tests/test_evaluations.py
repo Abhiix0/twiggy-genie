@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from httpx2 import AsyncClient
+from httpx2 import AsyncClient, MockTransport, Request, Response
 from pydantic import SecretStr
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
@@ -146,6 +146,53 @@ def test_live_evaluation_stops_at_durable_token_limit(
                 await budget.complete([], [])
             assert refused.value.code == "PROVIDER_DAILY_LIMIT"
             assert budget.exhausted
+
+    asyncio.run(run())
+
+
+def test_live_evaluation_preserves_reported_groq_quota(tmp_path: Path) -> None:
+    received = 0
+
+    def complete(_: Request) -> Response:
+        nonlocal received
+        received += 1
+        return Response(
+            200,
+            headers={
+                "x-ratelimit-limit-requests": "100",
+                "x-ratelimit-remaining-requests": "5",
+                "x-ratelimit-remaining-tokens": "6900",
+                "x-ratelimit-reset-requests": "14m24s",
+                "x-private-data": "do-not-retain",
+            },
+            json={
+                "choices": [{"message": {"content": "Fixture"}}],
+                "usage": {"prompt_tokens": 900, "completion_tokens": 50, "total_tokens": 950},
+            },
+        )
+
+    async def run() -> None:
+        ledger = tmp_path / "ledger.jsonl"
+        ledger.touch()
+        async with AsyncClient(transport=MockTransport(complete)) as http:
+            provider = GroqProvider(http, SecretStr("fixture-only"), Settings())
+            budget = BudgetedProvider(provider, ledger, 100, Decimal("1"), 0)
+            http.event_hooks["response"].append(budget.capture_quota)
+            reply = await budget.complete([], [])
+            assert reply.usage and reply.usage.prompt_tokens == 900
+            resumed = BudgetedProvider(provider, ledger, 100, Decimal("1"), 0)
+            with pytest.raises(DomainError) as refused:
+                await resumed.complete([], [])
+            assert refused.value.code == "EVAL_QUOTA_HEADROOM"
+            assert resumed.exhausted
+        assert received == 1
+        data = ledger.read_text(encoding="utf-8")
+        assert "do-not-retain" not in data
+        reservation, quota, usage = [json.loads(line) for line in data.splitlines()]
+        assert quota["quota"]["remaining-requests"] == 5
+        assert quota["quota"]["remaining-tokens"] == 6900
+        assert usage["prompt_tokens"] == 900 and usage["completion_tokens"] == 50
+        assert reservation["id"] == quota["id"] == usage["id"]
 
     asyncio.run(run())
 

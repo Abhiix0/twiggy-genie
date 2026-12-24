@@ -619,16 +619,16 @@ async def run(args: argparse.Namespace) -> None:
             with ledger_lock(args.ledger):
                 async with AsyncClient(trust_env=False) as http:
                     assert settings.groq_api_key is not None
-                    await execute(
-                        BudgetedProvider(
-                            GroqProvider(http, settings.groq_api_key, settings),
-                            args.ledger,
-                            args.authorized_requests,
-                            args.authorized_usd,
-                            args.request_interval,
-                            quota=ProviderQuota(engine, settings),
-                        )
+                    provider = BudgetedProvider(
+                        GroqProvider(http, settings.groq_api_key, settings),
+                        args.ledger,
+                        args.authorized_requests,
+                        args.authorized_usd,
+                        args.request_interval,
+                        quota=ProviderQuota(engine, settings),
                     )
+                    http.event_hooks["response"].append(provider.capture_quota)
+                    await execute(provider)
         else:
             await execute(FixtureProvider())
     finally:

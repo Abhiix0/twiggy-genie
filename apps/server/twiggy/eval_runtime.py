@@ -2,16 +2,17 @@
 
 import asyncio
 import json
+import re
 import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 import uvicorn
-from httpx2 import AsyncClient
+from httpx2 import AsyncClient, Response
 from sqlalchemy.engine import make_url
 
 from twiggy.config import Settings
@@ -22,6 +23,14 @@ from twiggy.quotas import LimitedProvider, ProviderQuota
 
 INPUT_RATE = Decimal("0.17")
 OUTPUT_RATE = Decimal("0.36")
+RATE_LIMIT_NUMBERS = (
+    "limit-requests",
+    "limit-tokens",
+    "remaining-requests",
+    "remaining-tokens",
+)
+RATE_LIMIT_RESETS = ("reset-requests", "reset-tokens")
+REQUEST_HEADROOM = 5
 
 
 def estimate(input_tokens: int, output_tokens: int) -> Decimal:
@@ -49,6 +58,22 @@ class BudgetedProvider:
         self.last_call = 0.0
         self.lock = asyncio.Lock()
         self.exhausted = False
+        self.response_quota: Payload | None = None
+
+    async def capture_quota(self, response: Response) -> None:
+        snapshot: Payload = {"observed_at": time(), "status": response.status_code}
+        for field in RATE_LIMIT_NUMBERS:
+            value = response.headers.get(f"x-ratelimit-{field}", "")
+            if re.fullmatch(r"[0-9]{1,12}", value):
+                snapshot[field] = int(value)
+        for field in RATE_LIMIT_RESETS:
+            value = response.headers.get(f"x-ratelimit-{field}", "")
+            if len(value) <= 32 and re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?(?:ms|[hms]))+", value):
+                snapshot[field] = value
+        retry_after = response.headers.get("retry-after", "")
+        if re.fullmatch(r"[0-9]{1,8}", retry_after):
+            snapshot["retry-after"] = int(retry_after)
+        self.response_quota = snapshot
 
     def append(self, row: Payload) -> None:
         with self.ledger.open("a", encoding="utf-8") as stream:
@@ -59,7 +84,20 @@ class BudgetedProvider:
             rows = [
                 json.loads(line) for line in self.ledger.read_text(encoding="utf-8").splitlines()
             ]
-            costs = {row["id"]: Decimal(row["usd"]) for row in rows}
+            costs = {row["id"]: Decimal(row["usd"]) for row in rows if "usd" in row}
+            snapshot = next((row["quota"] for row in reversed(rows) if "quota" in row), None)
+            if snapshot and time() - snapshot["observed_at"] < 86_400:
+                remaining = snapshot.get("remaining-requests")
+                if remaining is not None and remaining <= REQUEST_HEADROOM:
+                    self.exhausted = True
+                    raise DomainError(
+                        429, "EVAL_QUOTA_HEADROOM", "The evaluation reached its Groq quota buffer."
+                    )
+                if remaining is None and snapshot["status"] == 200:
+                    self.exhausted = True
+                    raise DomainError(
+                        429, "EVAL_QUOTA_UNKNOWN", "Groq did not report remaining daily requests."
+                    )
             # ASCII JSON bytes plus framing allowance conservatively reserve prompt throughput.
             prompt = len(json.dumps({"messages": messages, "tools": tools}).encode()) + 2048
             reservation = estimate(prompt, self.inner.output_tokens)
@@ -72,6 +110,7 @@ class BudgetedProvider:
             identity = uuid4().hex
             self.append({"id": identity, "usd": str(reservation), "kind": "reservation"})
             self.last_call = monotonic()
+            self.response_quota = None
             try:
                 reply = await self.metered.complete(messages, tools)
             except DomainError as error:
@@ -80,9 +119,20 @@ class BudgetedProvider:
                 ):
                     self.exhausted = True
                 raise
+            finally:
+                if self.response_quota is not None:
+                    self.append({"id": identity, "kind": "quota", "quota": self.response_quota})
             if reply.usage:
                 actual = estimate(reply.usage.prompt_tokens, reply.usage.completion_tokens)
-                self.append({"id": identity, "usd": str(actual), "kind": "usage"})
+                self.append(
+                    {
+                        "id": identity,
+                        "usd": str(actual),
+                        "kind": "usage",
+                        "prompt_tokens": reply.usage.prompt_tokens,
+                        "completion_tokens": reply.usage.completion_tokens,
+                    }
+                )
             return reply
 
 
