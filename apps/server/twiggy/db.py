@@ -1,4 +1,5 @@
-from sqlalchemy import Engine, create_engine, func, select, text
+from psycopg import Connection
+from sqlalchemy import Engine, create_engine, event, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool, QueuePool
 
@@ -6,7 +7,7 @@ from twiggy.config import Settings
 from twiggy.models import CatalogueSeed, Dish, Restaurant
 from twiggy.values import DISH_COUNT, RESTAURANT_COUNT, SEED_VERSION
 
-SCHEMA_REVISION = "0004_p04_genie"
+SCHEMA_REVISION = "0005_p066_quotas"
 
 
 def create_database_engine(settings: Settings) -> Engine | None:
@@ -25,12 +26,20 @@ def create_database_engine(settings: Settings) -> Engine | None:
             "pool_pre_ping": True,
         }
     )
-    return create_engine(
+    engine = create_engine(
         settings.database_url.get_secret_value(),
-        connect_args={"connect_timeout": 3, "options": "-c statement_timeout=2000"},
+        connect_args={"connect_timeout": 3},
         hide_parameters=True,
         **pool_options,
     )
+
+    @event.listens_for(engine, "connect")
+    def configure_session(connection: Connection[object], _: object) -> None:
+        # Use a SQL session setting after connection establishment for session poolers.
+        connection.execute("SET statement_timeout = 2000").close()
+        connection.commit()
+
+    return engine
 
 
 def database_is_ready(engine: Engine | None) -> bool:
