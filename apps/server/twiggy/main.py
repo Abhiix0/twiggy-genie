@@ -17,10 +17,11 @@ from twiggy.errors import DomainError
 from twiggy.genie_api import Runtime
 from twiggy.genie_api import router as genie_router
 from twiggy.genie_provider import GroqProvider, Provider
-from twiggy.identity import EvalRateLimit, SupabaseVerifier
+from twiggy.identity import SupabaseVerifier
 from twiggy.mcp_smoke import validate_endpoint
 from twiggy.mcp_transport import make_mcp_route
 from twiggy.order_clock import Clock, database_now
+from twiggy.quotas import LimitedProvider, ProviderQuota
 
 
 def create_app(
@@ -30,6 +31,8 @@ def create_app(
     genie_provider: Provider | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
+    if settings.app_env == "production" and genie_provider is not None:
+        raise ValueError("An injected provider requires a development or test application")
     validate_endpoint(settings.genie_mcp_url)
     engine = create_database_engine(settings)
     verifier = (
@@ -46,13 +49,17 @@ def create_app(
                 stack.callback(engine.dispose)
             await stack.enter_async_context(mcp.session_manager.run())
             provider = genie_provider
-            if provider is None and settings.groq_api_key is not None:
+            live = provider is None and settings.live_provider_enabled
+            if live and settings.groq_api_key is not None:
                 http = await stack.enter_async_context(AsyncClient(trust_env=False))
                 provider = GroqProvider(http, settings.groq_api_key, settings)
+            if live and provider is not None and engine is not None:
+                provider = LimitedProvider(provider, ProviderQuota(engine, settings))
             running_app.state.genie = Runtime(
                 settings,
                 provider,
                 asyncio.Semaphore(settings.genie_concurrency),
+                live,
             )
             yield
 
@@ -67,8 +74,7 @@ def create_app(
     )
     app.state.engine = engine
     app.state.supabase_verifier = verifier
-    app.state.eval_token_ttl = settings.eval_token_ttl
-    app.state.eval_rate_limit = EvalRateLimit(settings.eval_tokens_per_minute)
+    app.state.settings = settings
     app.state.checkout_confirmation_ttl = settings.checkout_confirmation_ttl_seconds
     app.state.sim_speed_factor = settings.sim_speed_factor
     app.state.order_clock = order_clock
@@ -78,7 +84,7 @@ def create_app(
         headers = (
             {"WWW-Authenticate": "Bearer"}
             if error.status == 401
-            else {"Retry-After": "60"}
+            else {"Retry-After": str(error.retry_after or 1)}
             if error.status == 429
             else None
         )

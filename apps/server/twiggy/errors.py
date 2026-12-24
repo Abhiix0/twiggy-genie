@@ -7,3 +7,4 @@ class DomainError(Exception):
     code: str
     message: str
     details: dict[str, str] = field(default_factory=dict)
+    retry_after: int | None = None

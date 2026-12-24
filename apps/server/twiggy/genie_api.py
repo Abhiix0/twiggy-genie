@@ -27,6 +27,7 @@ from twiggy.genie_state import (
     redact,
 )
 from twiggy.identity import Principal, SupabaseVerifier, resolve_principal
+from twiggy.quotas import admit_turn
 
 router = APIRouter(prefix="/api/genie/conversations", dependencies=[Depends(private_response)])
 
@@ -36,6 +37,7 @@ class Runtime:
     settings: Settings
     provider: Provider | None
     capacity: asyncio.Semaphore
+    live: bool
 
 
 def store_from_request(request: Request) -> Store:
@@ -98,9 +100,18 @@ async def start(
 ) -> StreamingResponse:
     runtime: Runtime = request.app.state.genie
     if runtime.capacity.locked():
-        raise DomainError(429, "GENIE_BUSY", "Genie is at capacity. Try again shortly.")
+        raise DomainError(
+            429, "GENIE_BUSY", "Genie is at capacity. Try again shortly.", retry_after=1
+        )
     await runtime.capacity.acquire()
     try:
+        await run_in_threadpool(
+            admit_turn,
+            store.engine,
+            runtime.settings,
+            owner.user_id,
+            request.client.host if request.client else None,
+        )
         turn = await run_in_threadpool(
             store.begin,
             owner.user_id,
@@ -117,7 +128,16 @@ async def start(
     async def events() -> AsyncIterator[str]:
         queue: asyncio.Queue[Event | None] = asyncio.Queue()
         runner = Runner(
-            runtime.settings, runtime.provider, store, turn, bearer, run_in_threadpool, queue
+            runtime.settings,
+            runtime.provider,
+            store,
+            turn,
+            bearer,
+            run_in_threadpool,
+            queue,
+            live_blocked=runtime.live
+            and owner.kind == "eval"
+            and not runtime.settings.genie_eval_live_enabled,
         )
         task = asyncio.create_task(runner.run(text, approval))
         try:

@@ -122,7 +122,13 @@ class McpBridge:
                             "WRITE_UNCERTAIN",
                             "Check the current cart or order before retrying.",
                         )
-                    raise DomainError(409, code, "Commerce could not apply that request.")
+                    details = error.get("details")
+                    safe = {}
+                    if code == "ALLERGEN_CONFLICT" and isinstance(details, dict):
+                        labels = details.get("allergens")
+                        if isinstance(labels, str) and len(labels) <= 80:
+                            safe["allergens"] = labels
+                    raise DomainError(409, code, "Commerce could not apply that request.", safe)
         if isinstance(content, dict) and not result.is_error and content.get("ok") is True:
             data = content.get("data")
             if isinstance(data, dict):

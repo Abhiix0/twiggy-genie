@@ -1,17 +1,19 @@
+import asyncio
 from collections.abc import Iterator
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from pydantic import ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
+from starlette.requests import ClientDisconnect
 
 from twiggy import cart, profiles
 from twiggy.catalogue.discovery import get_menu, search_restaurants
 from twiggy.checkout import preview_order, record_consent
 from twiggy.errors import DomainError
 from twiggy.identity import (
-    EvalRateLimit,
     Principal,
     SupabaseVerifier,
     issue_eval_token,
@@ -32,6 +34,7 @@ from twiggy.order_schemas import (
     PreviewInput,
 )
 from twiggy.orders import place_order
+from twiggy.quotas import admit_eval
 from twiggy.schemas import (
     AddItem,
     CartView,
@@ -78,12 +81,32 @@ IdPath = Annotated[str, Path(min_length=1, max_length=16)]
 ExpectedVersion = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
 
 
+async def bounded_eval_input(request: Request) -> EvalInput:
+    body = bytearray()
+    try:
+        async with asyncio.timeout(5):
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 2048:
+                    raise DomainError(
+                        413, "BODY_TOO_LARGE", "Evaluator request exceeds 2048 bytes."
+                    )
+                body.extend(chunk)
+        return EvalInput.model_validate_json(body)
+    except TimeoutError, ClientDisconnect:
+        raise DomainError(
+            408, "BODY_TIMEOUT", "Evaluator request did not finish in time."
+        ) from None
+    except ValidationError:
+        raise DomainError(422, "VALIDATION_ERROR", "Request validation failed.") from None
+
+
 @router.post("/eval/token", status_code=201)
-def mint_eval_token(data: EvalInput, request: Request, session: Database) -> EvalToken:
-    limiter: EvalRateLimit = request.app.state.eval_rate_limit
-    limiter.admit(request.client.host if request.client else "unknown")
-    ttl: int = request.app.state.eval_token_ttl
-    return EvalToken(token=issue_eval_token(session, data, ttl))
+def mint_eval_token(
+    data: Annotated[EvalInput, Depends(bounded_eval_input)], request: Request, session: Database
+) -> EvalToken:
+    settings = request.app.state.settings
+    admit_eval(session, settings, request.client.host if request.client else None)
+    return EvalToken(token=issue_eval_token(session, data, settings.eval_token_ttl))
 
 
 @router.post("/mcp/tokens", status_code=201)

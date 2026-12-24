@@ -4,7 +4,6 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
-from time import monotonic
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -212,29 +211,3 @@ def revoke_access_token(
         statement.values(revoked_at=datetime.now(UTC)).returning(AccessToken.id)
     )
     return revoked is not None
-
-
-class EvalRateLimit:
-    """Bounded per-worker admission limit for the public evaluator endpoint."""
-
-    def __init__(self, per_minute: int) -> None:
-        self.per_minute = per_minute
-        self.window = -1
-        self.counters: dict[str, int] = {}
-        self.lock = Lock()
-
-    def admit(self, peer: str) -> None:
-        with self.lock:
-            window = int(monotonic()) // 60
-            if window != self.window:
-                self.counters.clear()
-                self.window = window
-            if (
-                peer not in self.counters
-                and len(self.counters) >= 4096
-                or self.counters.get(peer, 0) >= self.per_minute
-            ):
-                raise DomainError(
-                    429, "RATE_LIMITED", "Try obtaining an evaluator token again shortly."
-                )
-            self.counters[peer] = self.counters.get(peer, 0) + 1

@@ -15,11 +15,14 @@ from twiggy.config import Settings
 from twiggy.errors import DomainError
 from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
+    COMMERCE_FEEDBACK,
     SYSTEM,
     TOOL_RECOVERY,
+    allergen_feedback,
     apply_text_constraints,
     apply_tool_constraints,
     check_quote,
+    grounded_clarification,
     intent_for,
     mentioned_order,
     outside_delivery_city,
@@ -37,6 +40,7 @@ from twiggy.genie_state import (
     redact,
 )
 from twiggy.order_schemas import Preview
+from twiggy.quotas import LimitedProvider
 
 logger = logging.getLogger(__name__)
 type EventName = Literal[
@@ -164,9 +168,12 @@ class Runner:
         token: str,
         write: Write,
         queue: asyncio.Queue[Event | None],
+        *,
+        live_blocked: bool = False,
     ) -> None:
         self.settings, self.provider, self.store, self.turn = settings, provider, store, turn
         self.token, self.write, self.queue = token, write, queue
+        self.live_blocked = live_blocked
         self.trace_id, self.seq = uuid4(), 0
         self.metrics = Metrics()
         self.summary = ""
@@ -270,6 +277,10 @@ class Runner:
         await self.checkpoint()
 
     async def preview(self, bridge: McpBridge) -> None:
+        check_quote(
+            {**self.cart, "items": [line["dish"] for line in self.cart["items"]]},
+            self.turn.state.constraints,
+        )
         quote = await self.tool(bridge, "preview_order", {"expected_version": self.cart["version"]})
         check_quote(quote, self.turn.state.constraints)
         preview = Preview.model_validate(quote)
@@ -400,8 +411,22 @@ class Runner:
         preview_after_add: bool,
     ) -> None:
         provider = self.provider
+        if self.live_blocked:
+            raise DomainError(
+                403,
+                "EVAL_LIVE_DISABLED",
+                "Live Genie is disabled for evaluators. You can still use MCP and the menu.",
+            )
         if provider is None:
-            raise DomainError(503, "PROVIDER_NOT_CONFIGURED", "Genie's model is not configured.")
+            disabled = (
+                self.settings.genie_provider_mode == "disabled"
+                or self.settings.app_env == "production"
+            )
+            raise DomainError(
+                503,
+                "PROVIDER_DISABLED" if disabled else "PROVIDER_NOT_CONFIGURED",
+                "Genie's model is offline. You can still use the menu and cart.",
+            )
         definitions = await bridge.definitions(allowed)
         context = json.dumps(
             {
@@ -430,7 +455,8 @@ class Runner:
             {"role": "user", "content": f"Current application data: {context}\nRequest: {text}"}
         )
         self.turn.state.clarification = None
-        changed = False
+        changed: str | None = None
+        feedback: str | None = None
         read = False
         missed_query = False
         seen: set[str] = set()
@@ -444,6 +470,10 @@ class Runner:
             try:
                 async with asyncio.timeout(self.settings.genie_provider_seconds):
                     reply = await provider.complete(messages, definitions)
+            except DomainError as error:
+                if error.code in {"PROVIDER_BUSY", "PROVIDER_RATE_LIMITED", "PROVIDER_DAILY_LIMIT"}:
+                    self.metrics.provider_requests -= 1
+                raise
             except TimeoutError:
                 raise DomainError(
                     504, "PROVIDER_TIMEOUT", "The model timed out. Try again."
@@ -457,20 +487,42 @@ class Runner:
                 raise DomainError(422, "INVALID_TOOL_ARGUMENTS", "Tool metadata was invalid.")
             if not calls:
                 if changed:
-                    self.say("I updated your cart. Review the items, total, and delivery estimate.")
+                    self.say(
+                        {
+                            "add_to_cart": "I added the dish to your cart.",
+                            "replace_cart_item": "I replaced the dish in your cart.",
+                            "remove_from_cart": "I removed the dish from your cart.",
+                        }.get(changed, "I updated the quantity in your cart.")
+                        + " Review the items, total, and delivery estimate."
+                    )
                 elif self.final_dishes:
-                    if missed_query:
-                        self.say("No exact match was found. These alternatives fit your filters.")
+                    if feedback or missed_query:
+                        self.say(
+                            (feedback or "No exact match was found.")
+                            + " These alternatives fit your filters."
+                        )
                     else:
                         self.say(
                             "These dishes match your filters. Check the listed allergens and ETA."
                         )
+                elif feedback:
+                    self.say(feedback)
+                elif read and self.turn.state.constraints.max_eta_minutes is not None:
+                    eta = self.turn.state.constraints.max_eta_minutes
+                    unit = "minute" if eta == 1 else "minutes"
+                    self.say(
+                        f"No dishes matched your filters within {eta} {unit}. "
+                        "Would you like to change the delivery-time limit?"
+                    )
+                elif read and self.turn.state.constraints.max_total is not None:
+                    cap = self.turn.state.constraints.max_total
+                    self.say(f"No dishes matched your filters within ₹{cap}. Try another cuisine.")
                 elif read:
                     self.say(
                         "The catalogue returned no matching dishes. Try another cuisine or dish."
                     )
                 else:
-                    self.clarify("Which dish or cuisine would you like?")
+                    self.clarify(grounded_clarification(reply.message.content))
                 return
             messages.append(
                 {
@@ -550,13 +602,15 @@ class Runner:
                             )
                     result = await self.tool(bridge, name, args)
                     if name in EDITS:
-                        changed = True
+                        changed = name
                         if name == "add_to_cart" and preview_after_add:
                             await self.preview(bridge)
                             return
                         data = {"version": result["version"], "total_paise": result["total_paise"]}
                     elif name in {"search_restaurants", "get_menu"}:
                         read = True
+                        if name == "get_menu" and not result["restaurant"]["is_open"]:
+                            feedback = COMMERCE_FEEDBACK["RESTAURANT_CLOSED"]
                         matches = recommendations(name, result)
                         missed_query |= bool(args.get("query") and not matches)
                         if matches or not self.final_dishes:
@@ -580,8 +634,19 @@ class Runner:
                     if error.code in {"WRITE_UNCERTAIN", "TOOL_LIMIT", "MCP_UNAVAILABLE"}:
                         raise
                     self.metrics.safety.append(error.code)
+                    current_feedback = COMMERCE_FEEDBACK.get(error.code)
+                    if error.code == "ALLERGEN_CONFLICT":
+                        current_feedback = allergen_feedback(
+                            set(error.details.get("allergens", "").split(","))
+                        )
+                    feedback = current_feedback or feedback
                     self.emit(
-                        "error", {"code": error.code, "message": error.message, "retryable": False}
+                        "error",
+                        {
+                            "code": error.code,
+                            "message": current_feedback or error.message,
+                            "retryable": False,
+                        },
                     )
                     data = {"error": error.code}
                     if hint := TOOL_RECOVERY.get(error.code):
@@ -679,6 +744,9 @@ class Runner:
             if intent.tools & EDITS == {"add_to_cart"} and re.search(r"\bfirst\b", text, re.I):
                 if state.recommendations:
                     reference = str(state.recommendations[0]["dish_id"])
+                else:
+                    self.clarify("Which dish would you like? I can look up fresh recommendations.")
+                    return
             if len(items) != 1:
                 if reference is None:
                     self.clarify(
@@ -719,10 +787,10 @@ class Runner:
                 while isinstance(error, BaseExceptionGroup):
                     error = error.exceptions[0]
                 assert isinstance(error, DomainError)
-                self.fail(error.code, error.message)
+                self.fail(error.code, error.message, error.retry_after)
             status = "failed"
         except DomainError as error:
-            self.fail(error.code, error.message)
+            self.fail(error.code, error.message, error.retry_after)
             status = "failed"
         except TimeoutError:
             self.fail(
@@ -741,7 +809,13 @@ class Runner:
                 self.summary,
                 self.metrics.finish(
                     self.provider.model if self.provider else None,
-                    type(self.provider).__name__ if self.provider else None,
+                    (
+                        self.provider.provider_name
+                        if isinstance(self.provider, LimitedProvider)
+                        else type(self.provider).__name__
+                        if self.provider
+                        else None
+                    ),
                     status,
                     self.trace_id,
                 ),
@@ -754,15 +828,16 @@ class Runner:
             self.emit("done", {"outcome": status, "final_message_id": f"{self.turn.id}:assistant"})
             self.queue.put_nowait(None)
 
-    def fail(self, code: str, message: str) -> None:
+    def fail(self, code: str, message: str, retry_after: int | None = None) -> None:
         self.metrics.safety.append(code)
         self.emit(
             "error",
             {
                 "code": code,
                 "message": message,
-                "retryable": code
-                in {"MCP_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE"},
+                "retryable": retry_after is not None
+                or code in {"MCP_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE"},
+                **({"retry_after_seconds": retry_after} if retry_after is not None else {}),
             },
         )
         self.summary = message

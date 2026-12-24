@@ -110,7 +110,9 @@ async def evaluation_server(settings: Settings, provider: Provider) -> AsyncIter
         origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
         settings.genie_mcp_url = origin + "/mcp"
         app = create_app(settings, genie_provider=provider)
-        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="warning", access_log=False, proxy_headers=False)
+        )
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             async with asyncio.timeout(10):

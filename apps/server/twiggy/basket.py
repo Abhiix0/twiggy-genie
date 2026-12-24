@@ -119,11 +119,17 @@ class Assessment:
     travel_minutes: int
     eta_minutes: int | None
     checks: list[ConstraintCheck]
+    conflicting_allergens: tuple[str, ...] = ()
 
     def require_valid(self) -> None:
         failure = next((check for check in self.checks if not check.passed), None)
         if failure:
-            raise DomainError(409, failure.code, failure.message)
+            details = (
+                {"allergens": ",".join(self.conflicting_allergens)}
+                if failure.code == "ALLERGEN_CONFLICT" and self.conflicting_allergens
+                else {}
+            )
+            raise DomainError(409, failure.code, failure.message, details)
 
 
 def check(code: str, passed: bool, message: str) -> ConstraintCheck:
@@ -194,4 +200,7 @@ def assess(
             message="The estimated delivery time exceeds your active limit.",
         ),
     ]
-    return Assessment(total, travel, eta, checks)
+    conflicts = allergens.intersection(
+        label for line in lines.values() for label in line.dish.allergens
+    )
+    return Assessment(total, travel, eta, checks, tuple(sorted(conflicts & set(Allergen))))

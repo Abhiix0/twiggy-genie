@@ -1,12 +1,13 @@
 import re
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 from twiggy.errors import DomainError
 from twiggy.genie_mcp import EDITS
 from twiggy.genie_provider import Payload
 from twiggy.genie_state import Action, ConversationState
-from twiggy.safety import diet_allows, strictest_diet
+from twiggy.safety import ALLERGEN_ALIASES, diet_allows, strictest_diet
 from twiggy.schemas import CartConstraints
 from twiggy.values import PAISE_PER_RUPEE, Allergen, City, Cuisine, Diet
 
@@ -71,7 +72,55 @@ TOOL_RECOVERY = {
     "DISH_NOT_DISCOVERED": "Find the dish with search or get_menu and use its returned ID.",
     "CART_RESTAURANT_CONFLICT": "Keep the existing cart and ask which restaurant to use.",
     "REQUEST_BUDGET_EXCEEDED": "Keep the explicit budget and look for a cheaper option.",
+    "ETA_EXCEEDED": "Keep the deadline and look for eligible dishes with a shorter ETA.",
+    "ALLERGEN_CONFLICT": "Keep the exclusions and find a compatible alternative.",
+    "DIET_VIOLATION": "Keep the diet restriction and find a compatible alternative.",
+    "RESTAURANT_CLOSED": "Look for eligible dishes at an open restaurant.",
 }
+
+COMMERCE_FEEDBACK = {
+    "ALLERGEN_CONFLICT": "The proposed cart contains an excluded allergen. Try an alternative.",
+    "DIET_VIOLATION": "The proposed cart conflicts with your diet. Try an alternative.",
+    "REQUEST_BUDGET_EXCEEDED": "That exceeds your budget. Try fewer portions or a cheaper dish.",
+    "ETA_EXCEEDED": "That exceeds your time limit. Try a dish with a shorter delivery estimate.",
+    "RESTAURANT_CLOSED": "The restaurant is closed. Try another open restaurant.",
+    "CART_RESTAURANT_CONFLICT": "Your cart uses a different restaurant. Which should I use?",
+    "NOT_FOUND": "I couldn't find that dish or restaurant in the requested catalogue.",
+}
+
+
+def allergen_feedback(labels: set[str]) -> str:
+    listed = ", ".join(sorted(label.replace("_", " ") for label in labels & set(Allergen)))
+    if listed:
+        return f"The proposed cart lists an excluded allergen ({listed}). Try an alternative."
+    return COMMERCE_FEEDBACK["ALLERGEN_CONFLICT"]
+
+
+def grounded_clarification(content: str | None) -> str:
+    # Use only the category of a narrowly shaped question. Render application-owned text.
+    question = normalize(content or "")
+    patterns = (
+        (
+            r"(?:what|which) (?:is your )?(?:maximum |total )?budget(?: in rupees)?\?",
+            "What is your maximum total budget in whole rupees?",
+        ),
+        (
+            r"(?:how many|what quantity of) (?:portions|servings|items)(?: would you like)?\?",
+            "How many portions would you like?",
+        ),
+        (
+            r"(?:what|which) (?:delivery time|deadline|eta)(?: would you like)?\?",
+            "What is your maximum delivery time in minutes?",
+        ),
+        (
+            r"which dish (?:should i|would you like (?:me )?to) (?:add|remove|replace|change)\?",
+            "Which dish should I change?",
+        ),
+    )
+    return next(
+        (message for pattern, message in patterns if re.fullmatch(pattern, question)),
+        "Which dish or cuisine would you like?",
+    )
 
 
 def outside_delivery_city(text: str, city: str | None) -> bool:
@@ -80,14 +129,28 @@ def outside_delivery_city(text: str, city: str | None) -> bool:
     )
 
 
-ALLERGEN_WORDS: dict[Allergen, str] = {
-    Allergen.PEANUT: r"peanuts?",
-    Allergen.DAIRY: r"dairy|milk",
-    Allergen.GLUTEN: r"gluten",
-    Allergen.SOY: r"soy(?:a)?",
-    Allergen.EGG: r"eggs?",
-    Allergen.SHELLFISH: r"shellfish",
-    Allergen.TREE_NUT: r"tree[ _-]?nuts?",
+ALLERGEN_LABELS = {**{value.value: value for value in Allergen}, **ALLERGEN_ALIASES}
+LABEL = (
+    r"(?:"
+    + "|".join(
+        re.escape(label)
+        for label in sorted({*ALLERGEN_LABELS, "nuts", "nut"}, key=len, reverse=True)
+    )
+    + r")\b"
+)
+ALLERGEN_ITEM = re.compile(rf"(?:listed\s+)?(?P<label>{LABEL})")
+ALLERGEN_SUFFIX = re.compile(rf"\b(?P<label>{LABEL})[- ](?:free|allergy)\b")
+EXCLUSION = re.compile(r"\b(?P<cue>no|without|avoid|exclude|allergic to|allergy to)\s+")
+COORDINATION = re.compile(r"\s*(?:,\s*(?:and\s+|or\s+)?|(?:\band\b|\bor\b|&)\s*)")
+NON_LIST = re.compile(
+    r"(?:more than|less than|later than|need|problem|thanks|thank you|preference|extra|"
+    r"find|show|order|add|make|i\b|it\b|under|within|spicy|spending|waiting|"
+    r"vegetarian|eggetarian|jain|sauce on the side)\b"
+)
+ALLERGEN_QUESTIONS = {
+    "nuts": "Should I exclude peanuts, tree nuts, or both?",
+    "label": "Which listed allergen should I exclude? I can check dairy, gluten, soy, peanuts, "
+    "tree nuts, egg, and shellfish.",
 }
 
 
@@ -97,6 +160,56 @@ def normalize(value: str) -> str:
 
 def text_approval(text: str) -> Action | None:
     return APPROVALS.get(normalize(text))
+
+
+def read_allergen_exclusions(
+    text: str, pending: Literal["nuts", "label"] | None
+) -> tuple[set[Allergen], Literal["nuts", "label"] | None]:
+    allergens: set[Allergen] = set()
+    question: Literal["nuts", "label"] | None = None
+    if pending == "nuts" and text in {"both", "both please", "exclude both", "avoid both"}:
+        return {Allergen.PEANUT, Allergen.TREE_NUT}, None
+
+    def add(label: str) -> None:
+        nonlocal question
+        if label in {"nut", "nuts"}:
+            question = "nuts"
+        else:
+            allergens.add(ALLERGEN_LABELS[label])
+
+    def read_list(rest: str, *, allergy: bool) -> None:
+        nonlocal question
+        item = ALLERGEN_ITEM.match(rest)
+        if not item:
+            if not NON_LIST.match(rest):
+                question = question or "label"
+            return
+        while item:
+            add(item["label"])
+            tail = rest[item.end() :]
+            separator = COORDINATION.match(tail)
+            if separator is None:
+                return
+            rest = tail[separator.end() :]
+            item = ALLERGEN_ITEM.match(rest)
+            if not item and not NON_LIST.match(rest) and not EXCLUSION.match(rest):
+                # A comma may start a different request. A conjunction after a listed allergen
+                # calls for clarification unless it clearly introduces an action.
+                if rest and ("," not in separator[0] or allergy):
+                    question = question or "label"
+
+    for match in EXCLUSION.finditer(text):
+        rest = text[match.end() :]
+        read_list(rest, allergy="allerg" in match["cue"])
+    for match in ALLERGEN_SUFFIX.finditer(text):
+        add(match["label"])
+    if pending and not allergens and ALLERGEN_ITEM.match(text):
+        read_list(text, allergy=True)
+    if pending == "nuts" and not allergens.intersection({Allergen.PEANUT, Allergen.TREE_NUT}):
+        question = question or pending
+    if pending == "label" and not allergens:
+        question = question or pending
+    return allergens, question
 
 
 @dataclass(frozen=True)
@@ -152,13 +265,23 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
     normalized = normalize(text)
     if normalized in {"clear my request constraints", "reset my request constraints"}:
         state.constraints = CartConstraints()
+        state.allergen_clarification = None
+        state.recommendations = []
         state.cuisine, state.min_spice, state.max_spice = None, None, None
         return "Which meal would you like to look for?"
+    allergens, state.allergen_clarification = read_allergen_exclusions(
+        normalized, state.allergen_clarification
+    )
+    combined = sorted(set(state.constraints.exclude_allergens) | allergens)
+    if combined != state.constraints.exclude_allergens:
+        state.constraints.exclude_allergens = combined
+        # Changing the eligible set must never silently re-number prior recommendations.
+        state.recommendations = []
+    if state.allergen_clarification is not None:
+        return ALLERGEN_QUESTIONS[state.allergen_clarification]
     cap, eta = CAP.search(normalized), ETA.search(normalized)
     if DECIMAL_CAP.search(normalized) or (MONEY_CUE.search(normalized) and not cap):
         return "What is your maximum total budget in whole rupees?"
-    if re.search(r"\b(?:no|avoid|without|allergic to)\s+nuts\b", normalized):
-        return "Should I exclude peanuts, tree nuts, or both?"
     old = state.constraints
     max_total = int(cap["amount"].replace(",", "")) if cap else None
     max_eta = int(eta[1]) if eta else None
@@ -179,15 +302,6 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         ),
         None,
     )
-    allergens = {
-        name
-        for name, rx in ALLERGEN_WORDS.items()
-        if re.search(
-            rf"\b(?:no|without|avoid|exclude|allergic to)\s+(?:listed\s+)?(?:{rx})\b"
-            rf"|\b(?:{rx})[- ](?:free|allergy)\b",
-            normalized,
-        )
-    }
     try:
         state.constraints = CartConstraints(
             max_total=max_total
@@ -200,10 +314,12 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
                 (n for n in (old.max_eta_minutes, max_eta) if n is not None), default=None
             ),
             diet=strictest_diet(old.diet, diet),
-            exclude_allergens=sorted(set(old.exclude_allergens) | allergens),
+            exclude_allergens=old.exclude_allergens,
         )
     except ValueError:
         return "What budget or delivery time limit should I use?"
+    if state.constraints != old:
+        state.recommendations = []
     for option in Cuisine:
         if option is not Cuisine.BIRYANI and re.search(
             rf"\b{re.escape(option.value.casefold())}\b", normalized
@@ -251,15 +367,15 @@ def check_quote(quote: Payload, constraints: CartConstraints) -> None:
     total, eta = constraints.max_total, constraints.max_eta_minutes
     if total is not None and quote["total_paise"] > total * PAISE_PER_RUPEE:
         raise DomainError(409, "REQUEST_BUDGET_EXCEEDED", "The cart exceeds your requested budget.")
-    if eta is not None and quote["eta_minutes"] > eta:
+    if eta is not None and quote["eta_minutes"] is not None and quote["eta_minutes"] > eta:
         raise DomainError(409, "ETA_EXCEEDED", "The cart exceeds your requested delivery time.")
     for item in quote["items"]:
         if constraints.diet and not diet_allows(
             constraints.diet, item["veg_type"], item["jain_friendly"]
         ):
             raise DomainError(409, "DIET_VIOLATION", "The cart conflicts with your requested diet.")
-        if set(item["allergens"]) & set(constraints.exclude_allergens):
-            raise DomainError(409, "ALLERGEN_CONFLICT", "The cart contains an excluded allergen.")
+        if conflicts := set(item["allergens"]) & set(constraints.exclude_allergens):
+            raise DomainError(409, "ALLERGEN_CONFLICT", allergen_feedback(conflicts))
 
 
 def mentioned_order(text: str, latest: UUID | None) -> UUID | None:
