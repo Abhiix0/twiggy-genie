@@ -340,7 +340,7 @@ pre, .address-code { display: block; padding: 12px; max-width: 100%; overflow: a
   .chat-cards .dish-card { display: grid; grid-template-columns: minmax(65px, 36%) minmax(0, 1fr); padding: 6px; }
   .chat-cards .food-image { border-radius: 12px; aspect-ratio: auto; }
   .composer { padding-left: 6px; }
-  .genie-cart-button { width: 100%; }
+  .genie-cart-button { display: none; }
   .toast { bottom: calc(122px + env(safe-area-inset-bottom)); }
   .modal.sheet { position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: none; max-height: 88dvh; border-radius: 23px 23px 0 0; }
   .modal.sheet .modal-body { padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
