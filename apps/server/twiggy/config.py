@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     eval_global_tokens_per_minute: int = Field(default=240, ge=40, le=5000)
     eval_global_tokens_per_day: int = Field(default=2000, ge=40, le=100_000)
     checkout_confirmation_ttl_seconds: int = Field(default=300, ge=1, le=3600)
-    sim_speed_factor: int = Field(default=60, ge=1, le=3600)
+    sim_speed_factor: int = Field(default=6, ge=1, le=3600)
 
     @property
     def live_provider_enabled(self) -> bool:

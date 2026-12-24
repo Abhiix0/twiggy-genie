@@ -26,6 +26,7 @@ from twiggy.errors import DomainError
 from twiggy.identity import revoke_access_token, token_hash
 from twiggy.main import create_app
 from twiggy.models import AccessToken, Cart, Dish, Profile, Restaurant
+from twiggy.order_lifecycle import deadlines
 from twiggy.order_models import CheckoutConfirmation, Order, OrderEvent, OrderItem
 
 
@@ -40,6 +41,18 @@ class ManualClock:
 @pytest.fixture
 def clock() -> ManualClock:
     return ManualClock()
+
+
+def test_default_simulator_allows_time_to_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SIM_SPEED_FACTOR", raising=False)
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    settings = Settings(app_env="test", genie_provider_mode="disabled")
+    now = ManualClock().now
+    accepted, preparing, dispatch, delivered = deadlines(now, 10, 18, settings.sim_speed_factor)
+    assert accepted - now == timedelta(seconds=10)
+    assert preparing - now == timedelta(seconds=20)
+    assert dispatch - now == timedelta(seconds=100)
+    assert delivered - now == timedelta(seconds=180)
 
 
 def make_app(database_url: SecretStr, clock: ManualClock, speed: int = 60) -> FastAPI:

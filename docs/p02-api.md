@@ -39,7 +39,7 @@ Malformed bodies receive 422. On an uncertain placement outcome, a retry can onl
 
 ## Simulation
 
-`SIM_SPEED_FACTOR` defaults to 60. A simulated minute then takes one wall-clock second. Accepted, preparing, dispatch and delivery are due at 1 minute, 2 minutes, prep minutes and total ETA from placement respectively. The seed’s minimum prep is 10 minutes. If a future catalogue update supplies a shorter-than-three-minute prep, the first two steps are spaced over thirds of prep. New orders capture their wall-clock deadlines and factor at placement.
+`SIM_SPEED_FACTOR` defaults to 6. A simulated minute takes ten wall-clock seconds, with a 20-second cancellation window before preparation for catalogue orders. Accepted, preparing, dispatch and delivery are due at 1 minute, 2 minutes, prep minutes and total ETA from placement respectively. The seed’s minimum prep is 10 minutes. If a future catalogue update supplies a shorter-than-three-minute prep, the first two steps are spaced over thirds of prep. New orders capture their wall-clock deadlines and factor at placement.
 
 Reads apply any due steps in sequence under a row lock. They timestamp those events at their stored deadlines, even if a poll comes late after a restart. A primary key on order and status rejects duplicate events. Cancellation and advancement take the same lock. At the exact preparation deadline, cancellation returns 409, even if a read has yet to materialize that transition. Before the deadline, cancellation records any due acceptance first and then appends `CANCELLED`. Terminal orders keep their final state. This on-demand simulator needs neither a worker nor a queue locally or in deployment.
 
