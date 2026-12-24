@@ -5,11 +5,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from twiggy.basket import assess, load_basket, load_profile
+from twiggy.catalogue.eta import distance_km
 from twiggy.errors import DomainError
 from twiggy.identity import Principal, create_profile_and_cart, demo_location
 from twiggy.models import Profile, User
 from twiggy.schemas import ActiveConstraints, ProfilePatch, ProfileView
-from twiggy.values import PAISE_PER_RUPEE, City, CoordinateSource, Diet
+from twiggy.values import CITY_CENTERS, PAISE_PER_RUPEE, City, CoordinateSource, Diet
+
+DELIVERY_RADIUS_KM = 35
 
 
 def get_profile(session: Session, user_id: UUID) -> ProfileView:
@@ -81,8 +84,19 @@ def next_profile(user_id: UUID, current: Profile | None, change: ProfilePatch) -
         allergens = current.allergens
     if source == CoordinateSource.DEMO_CITY_CENTER:
         address, lat, lng = demo_location(city)
+        if change.address_text is not None:
+            address = change.address_text
+        elif current is not None and city == current.city and change.coordinate_source is None:
+            address = current.address_text
     elif change.address_text is not None and change.lat is not None and change.lng is not None:
         address, lat, lng = change.address_text, change.lat, change.lng
+        if distance_km(lat, lng, *CITY_CENTERS[city]) > DELIVERY_RADIUS_KM:
+            raise DomainError(
+                422,
+                "LOCATION_CITY_MISMATCH",
+                "That location is outside the selected city's delivery area. "
+                "Choose the correct city or use an approximate estimate.",
+            )
     elif current is not None and city == current.city and change.coordinate_source is None:
         address, lat, lng = current.address_text, current.lat, current.lng
     else:

@@ -1,11 +1,12 @@
 "use client";
 
-import { ArrowRight, CircleUserRound, LogOut, MapPin, Plug, ShieldCheck } from "lucide-react";
+import { ArrowRight, CircleUserRound, LocateFixed, LogOut, MapPin, Plug, ShieldCheck } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, api, errorText, sessionAction } from "../lib/api";
-import { allergenLabels, cities, diets, type Allergen, type Profile } from "../lib/commerce";
+import { allergenLabels, cities, diets, type Allergen, type City, type Profile } from "../lib/commerce";
 import { useSession } from "./session";
 import { ActionLink, GenieArt, Notice, Pending, Protected } from "./ui";
 
@@ -56,18 +57,62 @@ export function AuthPage({ signup = false, verificationFailed = false }: { signu
 function ProfileForm({ profile, onboarding }: { profile: Profile | null; onboarding: boolean }) {
   const router = useRouter();
   const { setProfile, logout, notify } = useSession();
-  const [custom, setCustom] = useState(profile?.coordinate_source === "user_supplied");
+  const [city, setCity] = useState<City>(profile?.city ?? "Bengaluru");
+  const [pin, setPin] = useState<{ lat: number; lng: number } | null>(() => profile?.coordinate_source === "user_supplied" ? { lat: profile.lat, lng: profile.lng } : null);
+  const [locating, setLocating] = useState(false);
+  const [locationStatus, setLocationStatus] = useState("");
+  const locationRequest = useRef(0);
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState("");
   const [conflict, setConflict] = useState(false);
+  useEffect(() => () => { locationRequest.current += 1; }, []);
+
+  const approximate = () => {
+    locationRequest.current += 1;
+    setLocating(false);
+    setPin(null);
+    setLocationStatus("");
+  };
+
+  const locate = () => {
+    if (!navigator.geolocation) {
+      setLocationStatus("Location is unavailable here. You can enter your address and use the city centre.");
+      return;
+    }
+    const request = ++locationRequest.current;
+    setLocating(true);
+    setLocationStatus("Looking for your location…");
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      if (request !== locationRequest.current) return;
+      setLocating(false);
+      if (![coords.latitude, coords.longitude, coords.accuracy].every(Number.isFinite) ||
+          Math.abs(coords.latitude) > 90 || Math.abs(coords.longitude) > 180 ||
+          coords.accuracy < 0 || coords.accuracy > 1000) {
+        setLocationStatus("Location is too imprecise. Try again or use the city centre for an approximate estimate.");
+        return;
+      }
+      setPin({ lat: coords.latitude, lng: coords.longitude });
+      setLocationStatus("Location found. Confirm your city and enter your delivery address before saving.");
+    }, (error) => {
+      if (request !== locationRequest.current) return;
+      setLocating(false);
+      const reason = error.code === 1 ? "Location permission was denied." :
+        error.code === 3 ? "The location request timed out." : "Your location is unavailable.";
+      setLocationStatus(reason + " You can still enter your address and use the city centre.");
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 });
+  };
+
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const address = String(form.get("address") ?? "").trim();
+    if (pin && !address) { setProblem("Enter a delivery address to save the selected location."); return; }
     const body = {
-      expected_version: profile?.version, city: form.get("city"), diet: form.get("diet"),
+      expected_version: profile?.version, city, diet: form.get("diet"),
       allergens: form.getAll("allergens") as Allergen[], default_budget: Number(form.get("budget")),
-      coordinate_source: custom ? "user_supplied" : "demo_city_center",
-      ...(custom ? { address_text: form.get("address"), lat: Number(form.get("lat")), lng: Number(form.get("lng")) } : {}),
+      coordinate_source: pin ? "user_supplied" : "demo_city_center",
+      ...(address ? { address_text: address } : {}),
+      ...pin,
     };
     setWorking(true); setProblem(""); setConflict(false);
     try {
@@ -79,42 +124,48 @@ function ProfileForm({ profile, onboarding }: { profile: Profile | null; onboard
       setProblem(errorText(error));
     } finally { setWorking(false); }
   };
-  return <div className="profile-layout">
+  const savedAddress = profile?.coordinate_source === "demo_city_center" && profile.address_text === `${profile.city} city center (simulation)` ? "" : profile?.address_text;
+  return <div className={onboarding ? "profile-layout onboarding-layout" : "profile-layout"}>
     <section className="panel form-panel">
       <div className="row"><div className="icon-tile"><ShieldCheck /></div><div><h1>{onboarding ? "Set up your food plan" : "Your food plan"}</h1><p>Choose how Twiggy finds meals for you.</p></div></div>
       <Notice message={problem} />
       {conflict && <p><Link href="/cart">Review and edit the items in your cart</Link>, then return to save.</p>}
       <form className="stack" onSubmit={(event) => void save(event)}>
+        <fieldset className="delivery-fields" id="delivery-location" tabIndex={-1}><legend>Delivery location</legend>
+          <div className="stack compact-stack">
+            <div className="row location-choice"><button type="button" className="button secondary" disabled={working || locating} onClick={locate}><LocateFixed size={18} />Use my current location</button>
+              <button type="button" className="text-button" disabled={working} onClick={approximate}>Use approximate city centre</button></div>
+            <p className="help" role="status">{locationStatus || (pin ? "ETA uses your saved location. Check that the address matches it." : "Approximate ETA uses the selected city centre.")}</p>
+            <label>Delivery city<select name="city" value={city} onChange={(event) => {
+              approximate(); setCity(event.target.value as City);
+            }}>{cities.map((value) => <option key={value}>{value}</option>)}</select></label>
+            <label>Delivery address<textarea name="address" autoComplete="street-address" maxLength={300}
+              rows={2} required={Boolean(pin)} defaultValue={savedAddress ?? ""} placeholder="Flat or house number, street, landmark" /></label>
+          </div>
+        </fieldset>
         <div className="form-grid">
-          <label>Delivery city<select name="city" defaultValue={profile?.city ?? "Bengaluru"}>
-            {cities.map((city) => <option key={city}>{city}</option>)}</select></label>
-          <label>Diet<select name="diet" defaultValue={profile?.diet ?? "veg"}>
+          <label>Diet<select name="diet" required defaultValue={profile?.diet ?? ""}>
+            <option value="" disabled>Choose your diet</option>
             {Object.entries(diets).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+          <label>Default order budget (₹)<input name="budget" type="number" min="0" max="1000000000" step="1" required defaultValue={(profile?.default_budget_paise ?? 50_000) / 100} /></label>
         </div>
-        <fieldset><legend>Listed allergens to avoid</legend><div className="choice-grid">
+        <fieldset className="allergen-fields"><legend>Listed allergens to avoid</legend><div className="choice-grid">
           {Object.entries(allergenLabels).map(([key, label]) => <label key={key} className="check-option">
             <input type="checkbox" name="allergens" value={key} defaultChecked={profile?.allergens.includes(key as Allergen)} />{label}
           </label>)}
         </div><p className="help">Catalogue labels can’t guarantee absence of cross-contact.</p></fieldset>
-        <label>Default order budget (₹)<input name="budget" type="number" min="0" max="1000000000" step="1" required defaultValue={(profile?.default_budget_paise ?? 50_000) / 100} /></label>
-        <fieldset><legend>Delivery location</legend>
-          <label className="check-option"><input type="radio" name="mode" checked={!custom} onChange={() => setCustom(false)} />Use simulated city centre</label>
-          <label className="check-option"><input type="radio" name="mode" checked={custom} onChange={() => setCustom(true)} />Specify an address and coordinates</label>
-          {custom ? <div className="stack compact-stack"><label>Delivery address<input name="address" maxLength={300} required defaultValue={profile?.coordinate_source === "user_supplied" ? profile.address_text : ""} /></label>
-            <div className="form-grid"><label>Latitude<input name="lat" type="number" step="any" min={-90} max={90} required defaultValue={profile?.coordinate_source === "user_supplied" ? profile.lat : undefined} /></label>
-              <label>Longitude<input name="lng" type="number" step="any" min={-180} max={180} required defaultValue={profile?.coordinate_source === "user_supplied" ? profile.lng : undefined} /></label></div></div> :
-            <p className="help">Estimates use your city’s approximate centre for the food-ordering simulation.</p>}
-        </fieldset>
-        <button className="button primary" disabled={working}>{working ? "Saving…" : onboarding ? "Save and explore" : "Save preferences"}<ArrowRight size={18} /></button>
+        <button className={"button " + (onboarding ? "accent" : "primary")} disabled={working || locating}>{working ? "Saving…" : onboarding ? "Save and explore" : "Save preferences"}<ArrowRight size={18} /></button>
+        {onboarding && <button type="button" className="text-button" onClick={() => void logout().catch((error: unknown) => setProblem(errorText(error)))}>Sign out</button>}
       </form>
     </section>
-    <aside className="panel form-panel">
-      <div className="icon-tile"><MapPin /></div><h2>{onboarding ? "Delivery simulation" : "Account and integrations"}</h2>
-      <p>{profile ? profile.address_text : "Your location is used to estimate delivery times."}</p>
-      <div className="stack compact-stack">
-        {!onboarding && <Link href="/settings/connect" className="button secondary"><Plug size={17} />Connect an MCP client</Link>}
+    <aside className={onboarding ? "onboarding-art" : "panel form-panel profile-account"}>
+      {onboarding ? <><h2>Make Twiggy yours.</h2><p>Choose what you enjoy and what you need to avoid.</p>
+        <Image src="/food/decor/veggie-friends.webp" alt="" width={896} height={600} sizes="(max-width: 768px) 110px, 400px" /></> :
+        <><div className="icon-tile"><MapPin /></div><h2>Account and integrations</h2><p>{profile?.address_text}</p></>}
+      {!onboarding && <div className="stack compact-stack">
+        <Link href="/settings/connect" className="button secondary"><Plug size={17} />Connect an MCP client</Link>
         <button className="button secondary" onClick={() => void logout().catch((error: unknown) => setProblem(errorText(error)))}><LogOut size={17} />Sign out</button>
-      </div>
+      </div>}
     </aside>
   </div>;
 }

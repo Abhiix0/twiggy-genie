@@ -294,6 +294,44 @@ def test_invalid_evaluation_profiles_create_no_user(
         assert session.scalar(select(func.count()).select_from(User)) == before
 
 
+def test_approximate_address_and_device_city_validation(
+    client: TestClient, signer: FixtureSigner
+) -> None:
+    auth = headers(signer.bearer())
+    created = client.patch(
+        "/api/profile",
+        headers=auth,
+        json={
+            "city": "Bengaluru",
+            "diet": "veg",
+            "coordinate_source": "demo_city_center",
+            "address_text": "Illustrative address for this test",
+        },
+    )
+    assert created.status_code == 200
+    original = created.json()
+    assert original["address_text"] == "Illustrative address for this test"
+    assert (original["lat"], original["lng"]) == (12.9716, 77.5946)
+    tampered = client.patch(
+        "/api/profile", headers=auth, json={"coordinate_source": "demo_city_center", "lat": 22}
+    )
+    assert tampered.status_code == 422
+    point = {"coordinate_source": "user_supplied", "address_text": "Synthetic location"}
+    for lat, lng in [(28.6139, 77.209), (91, 77.59)]:
+        rejected = client.patch(
+            "/api/profile", headers=auth, json={**point, "lat": lat, "lng": lng}
+        )
+        assert rejected.status_code == 422
+        assert client.get("/api/profile", headers=auth).json() == original
+    adjusted = client.patch("/api/profile", headers=auth, json={"default_budget": 650}).json()
+    assert adjusted["address_text"] == original["address_text"]
+    device = client.patch(
+        "/api/profile", headers=auth, json={**point, "lat": 12.972, "lng": 77.599}
+    )
+    assert device.status_code == 200 and device.json()["coordinate_source"] == "user_supplied"
+    assert device.json()["lat"] == 12.972
+
+
 def test_signed_human_identity_and_profile_conflict(
     db: Engine, client: TestClient, signer: FixtureSigner
 ) -> None:

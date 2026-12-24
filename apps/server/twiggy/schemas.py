@@ -79,8 +79,11 @@ class ProfilePatch(Input):
         if self.coordinate_source == CoordinateSource.USER_SUPPLIED:
             if not location_fields <= changed:
                 raise ValueError("Provide address_text, lat, and lng together")
+        elif self.coordinate_source == CoordinateSource.DEMO_CITY_CENTER:
+            if {"lat", "lng"} & changed:
+                raise ValueError("The server assigns approximate city-centre coordinates")
         elif location_fields & changed:
-            raise ValueError("An address requires explicit user_supplied coordinates")
+            raise ValueError("An address requires an explicit coordinate source")
         return self
 
 
