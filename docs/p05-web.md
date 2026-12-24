@@ -1,5 +1,7 @@
 # P05 web application and acceptance
 
+For the current location form, canonical imagery and responsive browser evidence, see [P06.5 visual polish and acceptance](p065-report.md).
+
 ## Configure a local installation
 
 Start FastAPI and seed a dedicated PostgreSQL database as described in the [root README](../README.md). Supabase human authentication requires an email-enabled project with asymmetric JWT signing keys. Configure `SUPABASE_URL` in the ignored root `.env`. Use the same HTTPS project URL, plus its publishable key, in the ignored `apps/web/.env.local`.

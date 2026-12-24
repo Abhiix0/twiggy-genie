@@ -82,3 +82,9 @@ Next keeps the Supabase access and refresh session in HttpOnly, SameSite=Lax coo
 The Playwright auth fixture runs as an independent loopback-only test entry point with a disposable database. It exercises signup and login through the same Next handler, and the real backend validates signed fixture JWTs. The production factory exposes the normal provider integration. Browser CI uses deterministic model fixtures, with credential capture and browser videos disabled. [Web verification](p05-web.md)
 
 P06 verifies city scoping and approval behavior through authenticated Genie and MCP calls. Only the authenticated profile selects the delivery city. Fixture-driven adversarial scenarios force unwanted model proposals while independently checking saved application state. The evaluation runner binds only to loopback and requires PostgreSQL named `twiggy_p06_*`. It retains source IDs, safe outcome codes and usage summaries in artifacts. The Groq credential, evaluator bearers, delivery details and raw tool arguments stay outside those artifacts. [Evaluation evidence](p06-report.md)
+
+## Delivery location privacy
+
+The delivery form requests browser location only after the user clicks Use my current location on a secure origin or localhost. It accepts an editable street address in either location mode. The form checks browser accuracy, and the authorized profile update validates the selected city's simulation area. With city-centre mode, the server chooses the coordinates and uses them for approximate ETA. Address verification and reverse geocoding are outside the simulation.
+
+Coordinates stay inside the authenticated profile and checkout data flow. They are absent from the model context and image requests. The asset resolver loads local illustrative WebPs and uses canonical IDs only. An image is never evidence of ingredients or allergen safety. Browser artifacts use disposable fixture accounts and synthetic addresses.

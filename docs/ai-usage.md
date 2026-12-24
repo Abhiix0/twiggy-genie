@@ -1,5 +1,9 @@
 # AI usage log
 
+## P06.5
+
+Abhi supplied the generated catalogue and decorative artwork and set the visual direction. Codex inspected the six references, implemented canonical image resolution and the delivery form, refined the existing layouts, and exercised them through the local PostgreSQL and deterministic provider browser fixture. P06.5 did not use a live model or generate additional artwork. [P06.5 verification](p065-report.md)
+
 ## P06
 
 Abhi set the submission gates and authorized deterministic fixtures only. Codex inspected the live P05 trace, reproduced the city rejection with its archived application and a scripted proposal, and implemented the city and consent improvements, the evaluator and the regression checks. The 40-intent runs used real PostgreSQL, SSE and MCP with deterministic model fixtures. Codex checked current Groq documentation for a future authorized run. P06 sent no Groq requests. [P06 phase report](p06-report.md)

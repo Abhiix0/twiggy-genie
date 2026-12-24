@@ -64,7 +64,7 @@ The mockups do not explicitly show all utility states/routes; implement the abov
 
 ## Interaction details
 - Home input launches Genie and preserves the exact user text; no automatic order.
-- Dish cards are rendered from validated tool data, not parsing model markdown. Representative food photos are illustrative, use curated licensed/local assets mapped by dish archetype, alt text and graceful fallback; no actual restaurant photography claim.
+- Dish cards render validated tool data. Illustrative WebP photos resolve by the canonical dish ID from the local manifest, with stable aspect ratios, appropriate alternative text and a neutral fallback. Restaurant covers are representative cuisine imagery, and typographic badges are illustrative identities.
 - Restaurant card includes available eligible dishes or price range computed from filtered dishes, no fictitious review counts, discounts or fees.
 - Cart stays visible on desktop and is reachable in one action on mobile. Display exact quantities, item subtotal, total and remaining default/active budget; when over, state by how much. Use zero fees unless independently specified by brief.
 - A blocked add shows specific policy reason. Never show invalid item as successfully added. Disable only when necessary and explain; allow retry or alternate dish.
@@ -88,3 +88,9 @@ The mockups do not explicitly show all utility states/routes; implement the abov
 The app uses the approved purple and yellow palette, local Fredoka and Plus Jakarta Sans fonts, Lucide icons, round cards, desktop navigation and mobile bottom navigation. The Home hero, live side cart, Genie composer, mobile cart sheet and tracking timeline follow the approved references. Food images are representative illustrations. Names, dietary labels, listed allergens, prices, ETAs and availability come from the catalogue and cart APIs.
 
 The Orders view polls the existing tracking endpoint with backoff and stops on terminal status. The cart and checkout surfaces show the backend’s total, version and policy checks. The Genie workspace shows live structured recommendations and restores persisted messages, tool traces and approvals from the conversation API. See the [P05 walkthrough and verification](p05-web.md).
+
+## P06.5 visual refinements
+
+The release keeps the approved Home hero, restaurant menu layout, live Genie cart and order timeline. It widens the desktop restaurant grid, gives tablet navigation room, adds a purple welcome canvas with the vegetable illustration, and uses a calmer grouped Profile layout. Genie uses a lavender frame and a white conversation area. The scooter in tracking illustrates the delivery simulation. Checkout uses a compact width, a plain delivery card, and a separate amber default-budget warning beside the diet and listed-allergen checks.
+
+The same delivery form serves first-run setup, Profile and the Edit delivery details link from checkout. City-centre simulation is available with any manually entered address. The optional browser location action uses a permission prompt after the customer clicks and leaves the address editable. See the [P06.5 visual checks and walkthrough](p065-report.md).
