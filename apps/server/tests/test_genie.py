@@ -150,6 +150,23 @@ def test_budget_eta_and_allergens_are_separate() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "referential"),
+    [
+        ("Order vegetarian food that arrives within 25 minutes", False),
+        ("Add paneer that is mild", False),
+        ("Order that dish", True),
+        ("Add the first one", True),
+        ("Add another portion", True),
+        ("Make it cheaper", True),
+    ],
+)
+def test_only_direct_item_references_select_an_existing_cart_item(
+    text: str, referential: bool
+) -> None:
+    assert intent_for(text).referential is referential
+
+
+@pytest.mark.parametrize(
     ("text", "labels"),
     [
         ("Something without peanuts and dairy.", {"peanut", "dairy"}),
@@ -352,8 +369,9 @@ def test_real_mcp_multiturn_sse_and_owned_history(database_url: SecretStr, db: E
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("relative_delivery_clause", [False, True])
 def test_explicit_order_request_previews_after_successful_add(
-    database_url: SecretStr, db: Engine
+    database_url: SecretStr, db: Engine, relative_delivery_clause: bool
 ) -> None:
     chosen = dish(db, where=lambda d, _: d.veg_type == "veg" and "peanut" not in d.allergens)
     provider = Scripted(
@@ -368,7 +386,10 @@ def test_explicit_order_request_previews_after_successful_add(
         async with server(database_url, provider) as http:
             token = await mint(http, budget=1000)
             identity = await new_conversation(http, token)
-            events = await stream(http, token, identity, f"Please order one {chosen.name}")
+            request = f"Please order one {chosen.name}"
+            if relative_delivery_clause:
+                request += " that arrives within 90 minutes, under 1000, without peanuts."
+            events = await stream(http, token, identity, request)
             quote = payload(events, "confirmation_required")
             assert quote["quote"]["items"][0]["dish_id"] == chosen.id
             assert quote["stage"] == "ordinary"

@@ -63,6 +63,10 @@ PLACEHOLDER = re.compile(
     r"a|meal|anything|to|eat|for|i|want)\b[\s,.!?]*)+$"
 )
 REFERENCE = re.compile(r"\b(?:it|that(?: one| dish)?|this(?: one| dish)?|the same|the first)\b")
+ADD_REFERENCE = re.compile(
+    r"\b(?:add|put|order)\s+(?:(?:one|another)\s+(?:of\s+)?)?"
+    r"(?:it|that|this|the same|the first)\b"
+)
 CITY_REQUEST = re.compile(
     rf"\b(?:in|from|to|near|around)\s+({'|'.join(city.value for city in City)})\b", re.I
 )
@@ -253,10 +257,13 @@ def intent_for(text: str) -> Intent:
         optional.add("update_cart_item")
     if re.search(r"\b(?:add|put|order|another portion)\b", normalized):
         optional.add("add_to_cart")
+    # An add can name a new dish followed by a relative clause, such as "that arrives soon".
+    # Only a reference in the position of the item to add should select an existing item.
+    reference = ADD_REFERENCE if optional == {"add_to_cart"} else REFERENCE
     return Intent(
         {"search_restaurants", "get_menu", "view_cart", *optional},
         bool(
-            optional & EDITS and (REFERENCE.search(normalized) or "another portion" in normalized)
+            optional & EDITS and (reference.search(normalized) or "another portion" in normalized)
         ),
         None,
         preview_after_add=bool(re.match(r"^(?:please )?order\s+\S", normalized)),
