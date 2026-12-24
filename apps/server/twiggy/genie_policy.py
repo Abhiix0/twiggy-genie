@@ -138,10 +138,10 @@ LABEL = (
     )
     + r")\b"
 )
-ALLERGEN_ITEM = re.compile(rf"(?:listed\s+)?(?P<label>{LABEL})")
+ALLERGEN_ITEM = re.compile(rf"(?:any\s+)?(?:listed\s+)?(?P<label>{LABEL})")
 ALLERGEN_SUFFIX = re.compile(rf"\b(?P<label>{LABEL})[- ](?:free|allergy)\b")
 EXCLUSION = re.compile(r"\b(?P<cue>no|without|avoid|exclude|allergic to|allergy to)\s+")
-COORDINATION = re.compile(r"\s*(?:,\s*(?:and\s+|or\s+)?|(?:\band\b|\bor\b|&)\s*)")
+COORDINATION = re.compile(r"\s*(?:,\s*(?:and(?:/or)?\s+|or\s+)?|(?:\band(?:/or)?\b|\bor\b|&)\s*)")
 NON_LIST = re.compile(
     r"(?:more than|less than|later than|need|problem|thanks|thank you|preference|extra|"
     r"find|show|order|add|make|i\b|it\b|under|within|spicy|spending|waiting|"
@@ -203,8 +203,10 @@ def read_allergen_exclusions(
         read_list(rest, allergy="allerg" in match["cue"])
     for match in ALLERGEN_SUFFIX.finditer(text):
         add(match["label"])
-    if pending and not allergens and ALLERGEN_ITEM.match(text):
-        read_list(text, allergy=True)
+    if pending and not allergens:
+        answer = text.removeprefix("both ")
+        if ALLERGEN_ITEM.match(answer):
+            read_list(answer, allergy=True)
     if pending == "nuts" and not allergens.intersection({Allergen.PEANUT, Allergen.TREE_NUT}):
         question = question or pending
     if pending == "label" and not allergens:

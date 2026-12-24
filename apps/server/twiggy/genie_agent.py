@@ -511,12 +511,15 @@ class Runner:
                     eta = self.turn.state.constraints.max_eta_minutes
                     unit = "minute" if eta == 1 else "minutes"
                     self.say(
-                        f"No dishes matched your filters within {eta} {unit}. "
+                        f"The catalogue returned no matching dishes within {eta} {unit}. "
                         "Would you like to change the delivery-time limit?"
                     )
                 elif read and self.turn.state.constraints.max_total is not None:
                     cap = self.turn.state.constraints.max_total
-                    self.say(f"No dishes matched your filters within ₹{cap}. Try another cuisine.")
+                    self.say(
+                        f"The catalogue returned no matching dishes within ₹{cap}. "
+                        "Try another cuisine."
+                    )
                 elif read:
                     self.say(
                         "The catalogue returned no matching dishes. Try another cuisine or dish."
