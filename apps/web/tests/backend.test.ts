@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { backendIsHealthy, backendOrigin, mcpEndpoint } from "../lib/backend.ts";
+import { backendIsHealthy, backendOrigin, mcpEndpoint, webOrigin } from "../lib/backend.ts";
+
+test("hosted auth uses an explicit HTTPS origin even when the incoming host differs", () => {
+  const request = "https://other.example.org/auth/callback";
+  assert.equal(webOrigin(undefined, request, true), null);
+  assert.equal(webOrigin("http://127.0.0.1:3000", request, true), null);
+  assert.equal(webOrigin("https://twiggy.example.org/settings", request, true), null);
+  assert.equal(webOrigin("https://twiggy.example.org", request, true), "https://twiggy.example.org");
+  assert.equal(webOrigin(undefined, "http://127.0.0.1:3000/auth/callback"), "http://127.0.0.1:3000");
+});
 
 test("uses loopback by default and accepts a clean HTTPS origin", () => {
   assert.equal(backendOrigin(), "http://127.0.0.1:8000");

@@ -1,6 +1,8 @@
 import { backendOrigin } from "../../../../lib/backend";
 import { authClient, failure, privateHeaders, sameOrigin } from "../../../../lib/session-server";
 
+export const maxDuration = 150;
+
 const id = "[a-zA-Z0-9-]{1,64}";
 const routes: [RegExp, string[]][] = [
   [/^profile$/, ["GET", "PATCH"]],
@@ -32,7 +34,11 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
     const session = auth ? (await auth.auth.getSession()).data.session : null;
     if (!session) return failure(401, "UNAUTHENTICATED", "Sign in to continue.");
     const requestUrl = new URL(request.url);
-    const target = new URL("/api/" + route + requestUrl.search, backendOrigin(process.env.TWIGGY_BACKEND_ORIGIN));
+    const origin = backendOrigin(process.env.TWIGGY_BACKEND_ORIGIN);
+    if (process.env.VERCEL_ENV === "production" && !origin.startsWith("https:")) {
+      return failure(503, "BACKEND_NOT_CONFIGURED", "Set the HTTPS commerce backend origin.");
+    }
+    const target = new URL("/api/" + route + requestUrl.search, origin);
     const body = request.method === "GET" || !request.body ? undefined : await request.text();
     if (body && body.length > 16_384) return failure(413, "INPUT_TOO_LARGE", "This request is too large.");
     const sse = /^genie\/conversations\/[^/]+\/(?:messages|approve)$/.test(route);
@@ -50,6 +56,7 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
     });
     const contentType = upstream.headers.get("content-type");
     const turnId = upstream.headers.get("x-turn-id");
+    const retryAfter = upstream.headers.get("retry-after");
     return new Response(upstream.body, {
       status: upstream.status,
       headers: {
@@ -57,6 +64,7 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
         ...(contentType ? { "Content-Type": contentType } : {}),
         ...(sse ? { "X-Accel-Buffering": "no" } : {}),
         ...(turnId ? { "X-Turn-Id": turnId } : {}),
+        ...(retryAfter ? { "Retry-After": retryAfter } : {}),
       },
     });
   } catch {

@@ -1,4 +1,4 @@
-import { appOrigin, authClient, failure, privateHeaders, sameOrigin } from "../../../lib/session-server";
+import { appOrigin, authClient, failure, privateHeaders } from "../../../lib/session-server";
 
 export async function GET(request: Request) {
   try {
@@ -12,7 +12,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!sameOrigin(request)) return failure(403, "ORIGIN_REJECTED", "Open Twiggy to sign in.");
+  const origin = appOrigin(request);
+  if (!origin || request.headers.get("origin") !== origin) return failure(403, "ORIGIN_REJECTED", "Open Twiggy to sign in.");
   try {
     const client = await authClient(request);
     if (!client) return failure(503, "AUTH_NOT_CONFIGURED", "Sign-in has not been configured for this installation.");
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
     }
     const options = { email: body.email.trim(), password: body.password };
     const result = body.action === "login" ? await client.auth.signInWithPassword(options) :
-      await client.auth.signUp({ ...options, options: { emailRedirectTo: appOrigin(request) + "/auth/callback" } });
+      await client.auth.signUp({ ...options, options: { emailRedirectTo: origin + "/auth/callback" } });
     if (result.error) {
       return failure(result.error.status === 429 ? 429 : 400, "AUTH_FAILED",
         result.error.status === 429 ? "Too many attempts. Try again shortly." :
