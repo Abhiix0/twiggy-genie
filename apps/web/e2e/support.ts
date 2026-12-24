@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function onboard(page: Page, options: { budget?: number; city?: string } = {}) {
+export async function onboard(page: Page, options: { budget?: number; city?: string; beforeSave?: (page: Page) => Promise<void> } = {}) {
   const email = "browser-" + crypto.randomUUID() + "@example.invalid";
   const password = crypto.randomUUID();
   await page.goto("/signup");
@@ -9,8 +9,10 @@ export async function onboard(page: Page, options: { budget?: number; city?: str
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { name: "Set up your food plan" })).toBeVisible();
   await page.getByLabel("Delivery city").selectOption(options.city ?? "Bengaluru");
+  await page.getByLabel("Diet", { exact: true }).selectOption("veg");
   await page.getByRole("checkbox", { name: "Peanuts" }).check();
   await page.getByLabel("Default order budget (₹)").fill(String(options.budget ?? 1800));
+  await options.beforeSave?.(page);
   await page.getByRole("button", { name: "Save and explore" }).click();
   await expect(page.getByRole("heading", { name: "Explore by cuisine" })).toBeVisible();
   return { email, password };
@@ -40,5 +42,6 @@ export async function screenshot(page: Page, name: string) {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const dismiss = page.getByRole("button", { name: "Dismiss notification" });
   if (await dismiss.isVisible() && !(await page.getByRole("dialog").count())) await dismiss.click();
-  await page.screenshot({ path: "../../.local/p05-screens/" + name + ".png", animations: "disabled" });
+  const folder = process.env.TWIGGY_BROWSER_SCREENSHOTS ?? "../../.local/p05-screens";
+  await page.screenshot({ path: folder + "/" + name + ".png", animations: "disabled" });
 }

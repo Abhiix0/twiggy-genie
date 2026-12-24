@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import manifest from "../public/food/manifest.json" with { type: "json" };
 import { addFirst, onboard, openRestaurant, screenshot, send } from "./support";
 
 test("signup, profile, sign-out and login through the Supabase adapter", async ({ page }) => {
@@ -25,20 +26,36 @@ test("real discovery, menu, cart, checkout and cancellable order", async ({ page
   await onboard(page);
   await openRestaurant(page);
   await screenshot(page, "menu-1440");
+  const menuImage = page.getByRole("article").first().locator("[data-artwork]");
+  await expect(menuImage.locator("img")).toBeVisible();
+  await expect.poll(() => menuImage.locator("img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
   await addFirst(page);
   const cart = page.getByRole("region", { name: "Current cart" });
+  const cartState = await (await page.request.get("/api/commerce/cart")).json();
+  const chosen = cartState.items[0].dish.dish_id as keyof typeof manifest.dish_images;
+  await expect(menuImage).toHaveAttribute("data-artwork", manifest.dish_images[chosen]);
+  await expect(cart.locator("[data-artwork]")).toHaveAttribute("data-artwork", manifest.dish_images[chosen]);
+  await expect(page.locator(".restaurant-hero > [data-artwork]")).toHaveAttribute("data-artwork", /^\/food\/cuisines\//);
+  await expect(page.locator(".restaurant-hero .restaurant-badge")).toHaveAttribute("data-artwork", /^\/food\/restaurant-badges\//);
   await cart.getByRole("button", { name: /^Increase / }).click();
   await expect(cart.getByText("2 items")).toBeVisible();
   await cart.getByRole("button", { name: /^Decrease / }).click();
   await expect(cart.getByText("1 item")).toBeVisible();
   await cart.getByRole("link", { name: "Review order" }).click();
+  const previewResponse = page.waitForResponse((response) => response.url().endsWith("/cart/preview") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Review order" }).click();
+  const { confirmation_id } = await (await previewResponse).json();
   const quote = page.getByRole("dialog", { name: "Review your order" });
   await expect(quote.getByText("Order total")).toBeVisible();
   await screenshot(page, "checkout-1440");
   await quote.getByRole("button", { name: /^Confirm order/ }).click();
   await expect(page).toHaveURL(/\/orders\/[a-f0-9-]+$/);
   await expect(page.getByRole("list", { name: "Order lifecycle" }).getByText("Order placed")).toBeVisible();
+  const replay = await page.evaluate(async (confirmation_id) => {
+    const response = await fetch("/api/commerce/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmation_id }) });
+    return { status: response.status, code: (await response.json()).error?.code };
+  }, confirmation_id);
+  expect(replay).toEqual({ status: 409, code: "CONFIRMATION_USED" });
   await screenshot(page, "tracking-1440");
   await page.getByRole("button", { name: "Cancel order" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Cancel order" }).click();
@@ -64,6 +81,9 @@ test("separate manual budget and high-value acknowledgments", async ({ page }) =
   expect(changed).toBe(200);
   await page.goto("/cart");
   await page.getByRole("button", { name: "Review order" }).click();
+  const quote = page.getByRole("dialog", { name: "Review your order" });
+  await expect(quote.getByText(/Above your default budget/)).toBeVisible();
+  await expect(quote.getByText("Diet and listed allergen checks passed.")).toBeVisible();
   await page.getByRole("button", { name: "Continue to budget approval" }).click();
   await page.getByRole("button", { name: "Approve budget overage", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Confirm high-value order" })).toBeVisible();
@@ -131,7 +151,7 @@ test("unavailable items, backend diet enforcement and network recovery", async (
 
 test("responsive navigation and accessible mobile cart sheet", async ({ page }) => {
   await onboard(page);
-  for (const width of [360, 390, 768, 1280, 1440]) {
+  for (const width of [360, 390, 768, 1280, 1440, 1920]) {
     await page.setViewportSize({ width, height: width < 500 ? 820 : 940 });
     await expect(page.getByRole("link", { name: /^View menu for/ }).first()).toBeVisible();
     await screenshot(page, "home-" + width);
@@ -151,6 +171,97 @@ test("responsive navigation and accessible mobile cart sheet", async ({ page }) 
   await send(page, "Find a vegetarian dinner under ₹500");
   await expect(page.getByRole("heading", { name: "From the catalogue" })).toBeVisible();
   await screenshot(page, "genie-390");
+  await expect(page.getByRole("button", { name: /Open cart ·/ })).toBeHidden();
+  await page.getByRole("button", { name: /^Open cart,/ }).click();
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  const composer = page.getByRole("textbox", { name: "Message Genie" });
+  await composer.focus();
+  await page.setViewportSize({ width: 390, height: 530 });
+  await composer.scrollIntoViewIfNeeded();
+  await expect(composer).toBeFocused();
+  await expect(composer).toBeInViewport();
+});
+
+test("opt-in location saves an address on mobile and restores it after reload", async ({ page, context }) => {
+  await page.setViewportSize({ width: 360, height: 820 });
+  await context.grantPermissions(["geolocation"]);
+  await context.setGeolocation({ latitude: 12.975, longitude: 77.598, accuracy: 30 });
+  await onboard(page, { beforeSave: async () => {
+    await expect(page.getByText("Approximate ETA uses the selected city centre.")).toBeVisible();
+    await expect(page.getByLabel(/latitude|longitude/i)).toHaveCount(0);
+    await page.getByRole("button", { name: "Use my current location" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Location found." })).toBeVisible();
+    await page.getByLabel("Delivery address").fill("2 Fixture Road, Apt 4");
+  } });
+  await page.goto("/profile#delivery-location");
+  await expect(page.getByLabel("Delivery address")).toHaveValue("2 Fixture Road, Apt 4");
+  await expect(page.getByText(/ETA uses your saved location/)).toBeVisible();
+  expect((await (await page.request.get("/api/commerce/profile")).json()).coordinate_source).toBe("user_supplied");
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  await expect(nav.getByRole("link", { name: "Home" })).toBeInViewport();
+  await expect(nav.getByRole("link", { name: "Profile" })).toBeInViewport();
+});
+
+test("denied, timed-out and coarse location fixes preserve manual address entry", async ({ page }) => {
+  const mockLocation = (code: number) => page.evaluate((code) => {
+    Object.defineProperty(navigator.geolocation, "getCurrentPosition", { configurable: true, value: (
+      success: PositionCallback, fail: PositionErrorCallback,
+    ) => code ? fail({ code } as GeolocationPositionError) : success({
+      coords: { latitude: 12.97, longitude: 77.59, accuracy: 1600 },
+    } as GeolocationPosition) });
+  }, code);
+  await onboard(page, { beforeSave: async () => {
+    const address = page.getByLabel("Delivery address");
+    await address.fill("14 Manual Fixture Street");
+    for (const [code, message] of [[1, "permission was denied"], [3, "request timed out"], [0, "too imprecise"]] as const) {
+      await mockLocation(code);
+      await page.getByRole("button", { name: "Use my current location" }).click();
+      await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible();
+      await expect(address).toHaveValue("14 Manual Fixture Street");
+    }
+    await page.getByRole("button", { name: "Use approximate city centre" }).click();
+  } });
+  const profile = (await (await page.request.get("/api/commerce/profile")).json());
+  expect(profile.address_text).toBe("14 Manual Fixture Street");
+  expect(profile.coordinate_source).toBe("demo_city_center");
+});
+
+test("checkout address changes invalidate quotes and keep incompatible cart changes explicit", async ({ page, context }) => {
+  await context.grantPermissions(["geolocation"]);
+  await context.setGeolocation({ latitude: 28.6139, longitude: 77.209, accuracy: 25 });
+  await onboard(page);
+  await openRestaurant(page);
+  await addFirst(page);
+  await page.goto("/cart");
+  const previewResponse = page.waitForResponse((response) => response.url().endsWith("/cart/preview") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Review order" }).click();
+  const { confirmation_id } = await (await previewResponse).json();
+  await page.getByRole("button", { name: "Back to cart" }).click();
+  await page.getByRole("link", { name: "Edit delivery details" }).click();
+  await expect(page).toHaveURL(/\/profile#delivery-location$/);
+  await page.getByLabel("Delivery address").fill("21 Updated Fixture Lane");
+  await page.getByRole("button", { name: "Use my current location" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Location found." })).toBeVisible();
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "outside the selected city's delivery area" })).toBeVisible();
+  await page.getByLabel("Delivery city").selectOption("Delhi");
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await expect(page.getByRole("link", { name: "Review and edit the items in your cart" })).toBeVisible();
+  expect((await (await page.request.get("/api/commerce/cart")).json()).items).toHaveLength(1);
+  await page.getByLabel("Delivery city").selectOption("Bengaluru");
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Food preferences saved." })).toBeVisible();
+  const rejected = await page.evaluate(async (confirmation_id) => {
+    const response = await fetch("/api/commerce/cart/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmation_id, approve: true }) });
+    return { status: response.status, code: (await response.json()).error?.code };
+  }, confirmation_id);
+  expect(rejected).toEqual({ status: 409, code: "CONFIRMATION_STALE" });
+  await page.goto("/cart");
+  await expect(page.getByText("21 Updated Fixture Lane", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^Remove / }).click();
+  await expect(page.getByText("Your cart is empty.")).toBeVisible();
 });
 
 test("MCP connection settings, scoped token lifecycle and session-loss recovery", async ({ page }) => {
