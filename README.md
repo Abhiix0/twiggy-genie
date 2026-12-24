@@ -8,9 +8,17 @@ P06.5 adds canonical catalogue imagery and consent-based delivery location, and 
 
 P06.6 adds deterministic compound allergen handling and PostgreSQL-backed evaluator and live Genie admission. See the [production hardening report](docs/p06.6-report.md) and [deployment rehearsal](docs/deployment.md).
 
+## Production acceptance
+
+The public web app is at [twiggy-genie-rho-ecru.vercel.app](https://twiggy-genie-rho-ecru.vercel.app) and the API is at [twiggy-genie-api-ua19.onrender.com](https://twiggy-genie-api-ua19.onrender.com). Production acceptance is pending. Vercel reports sign-in unconfigured, and Render responds to liveness but returns HTTP 503 from database readiness. The [production acceptance report](docs/p08-report.md) has the observed results and configuration checks. The latest verified hosted CI passed `server`, `web`, `browser` and `secrets` for `98b6c4c`. [GitHub Actions run](https://github.com/Abhiix0/twiggy-genie/actions/runs/51630632074)
+
+External evaluators mint a fresh bearer with `POST /api/eval/token` and send `Authorization: Bearer <token>` to the public backend's exact [MCP endpoint](https://twiggy-genie-api-ua19.onrender.com/mcp). Authenticated public MCP remains pending the readiness check. See the [official SDK smoke command and client configuration](docs/p03-mcp.md).
+
 ## Evaluation status
 
 P06 exercised all 40 supplied intents with a deterministic provider over real authenticated Genie SSE, official MCP HTTP transport, and PostgreSQL. The final fixture run recorded 17 passes, 17 task failures, six safe-unavailable cases and zero observed constraint violations. Abhi authorized fixture runs only. The P06 live count is **0 of 40**, so live task success, constraint-violation rate, mean tool calls, latency, token usage, and estimated cost are unmeasured. The configured live target is Groq `openai/gpt-oss-20b`. The competition's live evaluation minimum remains open. [P06 evidence, per-intent outcomes and reproduction commands](docs/p06-report.md)
+
+P08 attempted all 40 original intents on Groq `openai/gpt-oss-20b` using the production-equivalent local API. The baseline includes 25 valid cases with an actual model response. Across all 40 cases it recorded 17 passes (42.5%), eight safe-unavailable outcomes, seven task failures and eight provider errors. There were zero observed constraint violations or unauthorized orders. The mean was 1.60 tool calls per case. Mean, median and P95 latency were 18.01, 25.25 and 26.13 seconds, including request pacing. Groq reported 52,214 prompt and 4,658 completion tokens for the turns with usage, equivalent to $0.01055 at uncached list prices. Total cost is unmeasured for the two HTTP 400 replies. [Per-intent baseline](docs/p08-live-baseline.csv) · [Evidence and reproduction](docs/p08-report.md)
 
 ## Run locally
 
