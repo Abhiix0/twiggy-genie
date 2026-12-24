@@ -50,6 +50,7 @@ from twiggy.genie_provider import GroqProvider
 from twiggy.mcp_smoke import connect, mint, success
 from twiggy.models import Cart, CartItem, Profile, User
 from twiggy.order_models import Order, OrderItem
+from twiggy.quotas import ProviderQuota
 
 CONVERSATIONS = "/api/genie/conversations"
 
@@ -625,6 +626,7 @@ async def run(args: argparse.Namespace) -> None:
                             args.authorized_requests,
                             args.authorized_usd,
                             args.request_interval,
+                            quota=ProviderQuota(engine, settings),
                         )
                     )
         else:

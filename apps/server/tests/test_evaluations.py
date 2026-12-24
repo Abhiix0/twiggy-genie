@@ -18,6 +18,7 @@ from twiggy.eval_runtime import BudgetedProvider, FixtureProvider
 from twiggy.eval_score import ROOT, SOURCE, Oracle, load_cases
 from twiggy.genie_provider import GroqProvider, Payload, ProviderReply
 from twiggy.mcp_smoke import connect, mint
+from twiggy.quotas import ProviderQuota
 
 
 def test_manifest_and_oracle_keep_known_anomalies() -> None:
@@ -121,6 +122,30 @@ def test_waiting_for_provider_holds_no_database_transaction(
             finally:
                 release.set()
                 await turn
+
+    asyncio.run(run())
+
+
+def test_live_evaluation_stops_at_durable_token_limit(
+    db: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        async def unexpected_call(messages: list[Payload], tools: list[Payload]) -> ProviderReply:
+            pytest.fail("A request reached the provider after the durable token limit")
+
+        async with AsyncClient(trust_env=False) as http:
+            settings = Settings(app_env="test", genie_provider_tokens_per_day=1)
+            provider = GroqProvider(http, SecretStr("fixture-only"), settings)
+            monkeypatch.setattr(provider, "complete", unexpected_call)
+            ledger = tmp_path / "ledger.jsonl"
+            ledger.touch()
+            budget = BudgetedProvider(
+                provider, ledger, 10, Decimal("1"), 0, quota=ProviderQuota(db, settings)
+            )
+            with pytest.raises(DomainError) as refused:
+                await budget.complete([], [])
+            assert refused.value.code == "PROVIDER_DAILY_LIMIT"
+            assert budget.exhausted
 
     asyncio.run(run())
 

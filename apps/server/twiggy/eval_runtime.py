@@ -18,6 +18,7 @@ from twiggy.config import Settings
 from twiggy.errors import DomainError
 from twiggy.genie_provider import GroqProvider, Payload, Provider, ProviderReply
 from twiggy.main import create_app
+from twiggy.quotas import LimitedProvider, ProviderQuota
 
 INPUT_RATE = Decimal("0.17")
 OUTPUT_RATE = Decimal("0.36")
@@ -29,9 +30,17 @@ def estimate(input_tokens: int, output_tokens: int) -> Decimal:
 
 class BudgetedProvider:
     def __init__(
-        self, inner: GroqProvider, ledger: Path, max_requests: int, usd: Decimal, interval: float
+        self,
+        inner: GroqProvider,
+        ledger: Path,
+        max_requests: int,
+        usd: Decimal,
+        interval: float,
+        *,
+        quota: ProviderQuota | None = None,
     ) -> None:
         self.inner = inner
+        self.metered: Provider = LimitedProvider(inner, quota) if quota is not None else inner
         self.model = inner.model
         self.ledger = ledger
         self.max_requests = max_requests
@@ -64,9 +73,11 @@ class BudgetedProvider:
             self.append({"id": identity, "usd": str(reservation), "kind": "reservation"})
             self.last_call = monotonic()
             try:
-                reply = await self.inner.complete(messages, tools)
+                reply = await self.metered.complete(messages, tools)
             except DomainError as error:
-                if error.code == "PROVIDER_UNAVAILABLE" and "HTTP 429" in error.message:
+                if error.code in {"PROVIDER_DAILY_LIMIT", "PROVIDER_RATE_LIMITED"} or (
+                    error.code == "PROVIDER_UNAVAILABLE" and "HTTP 429" in error.message
+                ):
                     self.exhausted = True
                 raise
             if reply.usage:
