@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     genie_tool_calls: int = Field(default=8, ge=2, le=20)
     genie_turn_seconds: int = Field(default=45, ge=5, le=120)
     genie_provider_seconds: int = Field(default=12, ge=1, le=30)
-    genie_tool_seconds: int = Field(default=6, ge=1, le=20)
+    genie_tool_seconds: int = Field(default=12, ge=1, le=20)
     genie_context_chars: int = Field(default=24000, ge=8000, le=64000)
     genie_output_tokens: int = Field(default=512, ge=128, le=2048)
     genie_concurrency: int = Field(default=4, ge=1, le=32)

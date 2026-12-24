@@ -29,7 +29,7 @@ New turns can return HTTP 429 with `Retry-After` before streaming. Once the stre
 | `GENIE_TOOL_CALLS` | 8 per turn, including authoritative reads |
 | `GENIE_TURN_SECONDS` | 45 |
 | `GENIE_PROVIDER_SECONDS` | 12 per request |
-| `GENIE_TOOL_SECONDS` | 6 per call |
+| `GENIE_TOOL_SECONDS` | 12 per call |
 | `GENIE_CONTEXT_CHARS` | 24,000 serialized characters, including tool schemas |
 | `GENIE_OUTPUT_TOKENS` | 512 per request |
 | `GENIE_CONCURRENCY` | 4 active streams per process |
