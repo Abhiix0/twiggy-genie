@@ -30,15 +30,28 @@ gh run view RUN_ID --repo OWNER/REPO --json url,headSha,conclusion,jobs
 
 ## Supabase database and authentication
 
-Use the direct connection at port 5432 if the backend and migration runner have working network access to that host. Supabase's shared session pooler at port 5432 is the fallback for IPv4-only connectivity. Use session mode so session settings and prepared statement behavior are predictable. Production remote DSNs require `sslmode=verify-full`. Install the downloaded project CA as a readable file if needed and use URL-encoded credentials. Verify the DSN in the actual execution environment, including hostname and certificate. Use a migration owner for operator work and a separate application role with only the needed table and sequence privileges. Keep the service-role key out of all clients. [Supabase connection modes and certificate verification](https://supabase.com/docs/guides/database/connecting-to-postgres)
+Prefer the Supabase **Session pooler** on port 5432 for Render and operator work. It supports IPv4 and preserves the session settings and prepared-statement behavior this backend uses. Copy the exact pooler hostname and role from the dashboard. The pooler login is `ROLE.PROJECT_REF`, while the direct database username omits the project suffix. Use the direct connection only when the actual runner can reach it. Use `postgresql+psycopg`, URL-encoded credentials, `sslmode=verify-full`, and the project CA from **Database → Settings → SSL Configuration**. Use a migration owner for operator work and a separate backend login for Render. [Supabase connection modes and certificate verification](https://supabase.com/docs/guides/database/connecting-to-postgres) · [Supabase database roles](https://supabase.com/docs/guides/database/postgres/roles)
 
 ```dotenv
-DATABASE_URL=postgresql+psycopg://DB_USER:ENCODED_PASSWORD@DB_HOST:5432/DB_NAME?sslmode=verify-full&sslrootcert=/path/to/project-ca.pem
+DATABASE_URL=postgresql+psycopg://ROLE.PROJECT_REF:ENCODED_PASSWORD@SESSION_POOLER_HOST:5432/postgres?sslmode=verify-full&sslrootcert=/path/to/project-ca.pem
 SUPABASE_URL=https://PROJECT_REF.supabase.co
 SUPABASE_AUDIENCE=authenticated
 ```
 
 Set `DATABASE_URL` as an ignored environment secret on the authorized operator machine. Back up existing application data before migrations. Apply the migration and seed before routing traffic to the new backend. Migrations and repeat seeding do not recreate existing Supabase Auth users. On first sign-in after upgrade, the backend still resolves the signed subject to the existing Twiggy identity and prompts for a profile only if needed. Never import real auth accounts through the catalogue seed.
+
+For a Windows operator checkout, keep the owner URI in `.local/supabase-database-url` and the downloaded CA in `.local/supabase-ca.crt`. Leave `.env` and `compose.yaml` pointing at local development. In a dedicated PowerShell session at the checkout root, load the owner DSN without displaying it. Use the exact Session pooler URI with the password already percent-encoded in the file. Replace the placeholders when configuring the hosted service itself.
+
+```powershell
+$rawDsn = (Get-Content -LiteralPath .local/supabase-database-url -Raw).Trim()
+$caPath = [uri]::EscapeDataString((Resolve-Path -LiteralPath .local/supabase-ca.crt).Path)
+$baseDsn = ($rawDsn -split '\?', 2)[0] -replace '^postgres(?:ql)?(?:\+psycopg)?://', 'postgresql+psycopg://'
+$env:DATABASE_URL = "$baseDsn`?sslmode=verify-full&sslrootcert=$caPath"
+$env:APP_ENV = 'production'
+$env:GENIE_PROVIDER_MODE = 'disabled'
+```
+
+Verify the database with a read-only connection before the commands below. Inspect `twiggy`, `public.alembic_version`, `auth`, and the other managed schemas. If `public.alembic_version` contains another migration chain, stop and review ownership. Take a backup of existing Twiggy data before upgrading it. Keep the working session private and close it after the operation to discard its environment variables.
 
 ```sh
 python scripts/audit_dataset.py
@@ -56,6 +69,31 @@ The seed validates the source and reports 120 restaurants and 3,000 dishes. Its 
 
 Configure the Auth Site URL as `https://WEB_HOST` and the additional redirect URL as `https://WEB_HOST/auth/callback`. Use asymmetric JWT signing keys and the project publishable key. Use separate exact redirects for authorized preview deployments if needed. [Supabase redirects](https://supabase.com/docs/guides/auth/redirect-urls)
 
+### Data API and database roles
+
+Keep `twiggy` out of the Data API exposed schemas. Check on the host with an anonymous REST request using `Accept-Profile: twiggy`, then inspect effective schema, table, column, and routine grants for `anon` and `authenticated` in PostgreSQL. Also review default privileges, RLS flags, and any exposed views or security-definer routines that read the application schema. Twiggy uses Supabase Auth and accesses commerce through FastAPI. Where the project has no other Data API consumers, disable the Data API in **Project Settings → Data API** and retest Auth separately. This is a project setting, so verify other consumers before changing it. [Supabase Data API controls](https://supabase.com/docs/guides/api/securing-your-api) · [Supabase custom schemas](https://supabase.com/docs/guides/api/using-custom-schemas)
+
+Apply role changes as the object owner after inspecting live grants. Scope any revokes to the `twiggy` schema and Twiggy-owned `public.alembic_version`. Avoid changing the privileges or RLS policies of existing `auth`, `storage`, or unrelated `public` objects. Create a separate login `twiggy_runtime` without inherited administrative roles, DDL privileges, or RLS bypass. Set its password using a protected prompt such as interactive `psql`'s `\password twiggy_runtime`. The runtime needs read access to its revision record and the private commerce schema, plus specific write privileges for account, cart, quote, order, conversation, and quota operations. PostgreSQL requires an update privilege on at least one column even for the user and catalogue row locks used by checkout. Granting `UPDATE (id)` on those tables permits the locks without granting updates to prices, metadata, or user attributes. Verify the runtime role with a real checkout before deployment. [PostgreSQL row-lock privileges](https://www.postgresql.org/docs/18/sql-select.html)
+
+For the current migration head, the runtime grant set is:
+
+```sql
+BEGIN;
+GRANT USAGE ON SCHEMA twiggy TO twiggy_runtime;
+GRANT SELECT ON TABLE public.alembic_version TO twiggy_runtime;
+GRANT SELECT ON ALL TABLES IN SCHEMA twiggy TO twiggy_runtime;
+GRANT INSERT ON twiggy.users, twiggy.profiles, twiggy.access_tokens, twiggy.carts,
+  twiggy.cart_items, twiggy.checkout_confirmations, twiggy.orders, twiggy.order_items,
+  twiggy.order_events, twiggy.genie_conversations, twiggy.genie_turns, twiggy.genie_messages,
+  twiggy.genie_tool_runs, twiggy.quota_windows, twiggy.provider_leases TO twiggy_runtime;
+GRANT UPDATE ON twiggy.profiles, twiggy.access_tokens, twiggy.carts, twiggy.cart_items,
+  twiggy.checkout_confirmations, twiggy.orders, twiggy.genie_conversations, twiggy.genie_turns,
+  twiggy.quota_windows TO twiggy_runtime;
+GRANT UPDATE (id) ON twiggy.users, twiggy.restaurants, twiggy.dishes TO twiggy_runtime;
+GRANT DELETE ON twiggy.cart_items, twiggy.provider_leases TO twiggy_runtime;
+COMMIT;
+```
+
 ## Persistent FastAPI backend
 
 Set the Render service root to `apps/server`, `PYTHON_VERSION=3.14.2` and `UV_VERSION=0.11.11`. The native runtime supplies `PORT`; `twiggy.serve` binds `0.0.0.0` in production and resolves internal MCP to `http://127.0.0.1:$PORT/mcp`. The host runs the application, while the authorized operator runs migrations and data provisioning separately. A Dockerfile or hosting blueprint would add a second packaging or deployment path at this stage. The existing locked native build and launch command are sufficient for the rehearsal. [Render port binding](https://render.com/docs/web-services) · [Render health checks](https://render.com/docs/health-checks)
@@ -69,6 +107,9 @@ uv run --locked --no-dev python -m twiggy.serve
 
 ```dotenv
 APP_ENV=production
+DATABASE_URL=postgresql+psycopg://TWIGGY_RUNTIME_ROLE.PROJECT_REF:ENCODED_PASSWORD@SESSION_POOLER_HOST:5432/postgres?sslmode=verify-full&sslrootcert=/etc/secrets/supabase-ca.crt
+SUPABASE_URL=https://PROJECT_REF.supabase.co
+SUPABASE_AUDIENCE=authenticated
 MCP_ALLOWED_HOSTS=["BACKEND_HOST","127.0.0.1:*"]
 MCP_ALLOWED_ORIGINS=[]
 TRUSTED_PROXY_IPS=[]
@@ -82,6 +123,8 @@ GENIE_PROVIDER_CALLS_PER_MINUTE=10
 GENIE_PROVIDER_CALLS_PER_DAY=100
 GENIE_PROVIDER_TOKENS_PER_DAY=500000
 ```
+
+In Render's **Environment → Secret Files**, upload the downloaded PEM certificate as `supabase-ca.crt`. Render exposes it at `/etc/secrets/supabase-ca.crt` at runtime. Set the `DATABASE_URL` secret to the restricted runtime role's session-pooler URI above. Render supplies `PORT`; leave `GENIE_MCP_URL` unset so `twiggy.serve` selects that port. Use `/api/ready` for the health check path. [Render secret file provisioning](https://render.com/docs/configure-environment-variables)
 
 Set the database and Supabase variables from the preceding section. Include every intended external backend hostname explicitly and any additional exact HTTPS browser Origin required by an authorized MCP client. Ordinary SDK and same-origin web use can leave `MCP_ALLOWED_ORIGINS=[]`. The app reads the server-resolved peer, and the launcher trusts proxy headers only from explicitly configured proxy IPs or CIDRs. Validate that a selected proxy sanitizes incoming forwarding headers before enabling its range. If left empty, hosts or the Vercel backend-for-frontend can share source buckets. Tune source limits after verification while retaining the per-user and global bounds. Both connection modes share the PostgreSQL quota state between instances.
 
