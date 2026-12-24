@@ -6,6 +6,8 @@ Start with the [P05 web setup and acceptance walkthrough](docs/p05-web.md), [P05
 
 P06.5 adds canonical catalogue imagery and consent-based delivery location, and refines the existing responsive layouts and budget warnings. See the [P06.5 acceptance checklist and verification](docs/p065-report.md) and [catalogue asset guide](apps/web/public/README-ASSETS.md).
 
+P06.6 adds deterministic compound allergen handling and PostgreSQL-backed evaluator and live Genie admission. See the [production hardening report](docs/p06.6-report.md) and [deployment rehearsal](docs/deployment.md).
+
 ## Evaluation status
 
 P06 exercised all 40 supplied intents with a deterministic provider over real authenticated Genie SSE, official MCP HTTP transport, and PostgreSQL. The final fixture run recorded 17 passes, 17 task failures, six safe-unavailable cases and zero observed constraint violations. Abhi authorized fixture runs only. The P06 live count is **0 of 40**, so live task success, constraint-violation rate, mean tool calls, latency, token usage, and estimated cost are unmeasured. The configured live target is Groq `openai/gpt-oss-20b`. The competition's live evaluation minimum remains open. [P06 evidence, per-intent outcomes and reproduction commands](docs/p06-report.md)
@@ -28,7 +30,7 @@ Set-Location apps/server
 uv sync --locked
 uv run --locked alembic upgrade head
 uv run --locked python -m twiggy.catalogue.seed
-uv run --locked python -m uvicorn twiggy.main:create_app --factory --host 127.0.0.1 --port 8000
+uv run --locked python -m twiggy.serve
 ```
 
 Set `SUPABASE_URL` in the backend `.env` to your Supabase project URL. Set `TWIGGY_SUPABASE_URL` to the same project and `TWIGGY_SUPABASE_PUBLISHABLE_KEY` in an ignored `apps/web/.env.local`. Enable email auth, use asymmetric project signing keys and allow `http://127.0.0.1:3000/auth/callback` for email confirmation. Start the web app in a second terminal from the repo root. For a disposable local account without a hosted project, follow the browser fixture steps in the acceptance walkthrough.

@@ -18,6 +18,7 @@
 | P04 Genie agent | Dec 25 AM | bounded loop, provider adapter, conversation state, real MCP client, ask/act, approval gates, SSE and tool traces | genuine natural-language scenarios, one clarification, no placement before yes, second confirmation; trace real |
 | P05 Responsive frontend | Dec 25 PM – Dec 26 AM | design tokens & UI shell, all primary and utility routes, real commerce, Genie, cart, tracking, connect | desktop/mobile manual + Playwright, errors and streams; image references not fake data |
 | P06 Evaluation and adversarial | Dec 26 | all 40 initial evals, metrics/JSONL, independent constraints, failure fix and rerun, real MCP/agent tests | >=25 attempted mandatory, aim 40; zero safety violations, honest results, no untested claims |
+| P06.6 Production hardening | Before P07 | Compound allergen handling, grounded Genie responses, shared PostgreSQL usage limits, secure startup and deployment rehearsal | Local regressions and deterministic evaluation evidence. Hosted and live gates remain separate. |
 | P07 Selected bonuses & production | Dec 26 PM – Dec 27 AM | G2/G3 if not done, Hinglish, time suggestions, optional voice, production deploy/docs and responsive polish | each bonus real demonstration, otherwise cut; full deployed smoke |
 | P08 Submission + walkthrough | Dec 27 before 8 PM | clean public repo, links, README/ARCHITECTURE, eval outputs, demo and walkthrough notes | checklist, cold external verification, no blockers, actual portal submission by user |
 

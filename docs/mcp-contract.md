@@ -19,6 +19,7 @@ Content-Type: application/json
 {"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}
 ```
 - `diet`: veg | jain | eggetarian | nonveg; allergens list normalized against seven known labels; city one of six supported; budget integer rupees >=0 (accept omitted budget default 500 for provided intents that lack it; documented). Unknown values reject with 422; each successful request creates fresh UUID principal, profile, demo address/coordinates, empty cart; no real email/phone.
+- The endpoint accepts up to 2,048 bytes and returns `429` with `Retry-After` if issuance is temporarily limited. It requires neither Supabase signup nor a shared evaluator credential. Live Genie may be disabled for evaluator tokens while authenticated MCP commerce stays available.
 - Return HTTP 201 with `{"token":"<opaque high-entropy bearer>"}`. Default TTL is 24 hours, configurable. Tokens are hashed at rest and resolve only the evaluator's own principal. Evaluators cannot issue human integration tokens.
 - README example:
 ```bash
