@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from twiggy.config import Settings
 from twiggy.errors import DomainError
-from twiggy.genie_provider import Payload, Provider, ProviderReply
+from twiggy.genie_provider import DefinitiveProviderError, Payload, Provider, ProviderReply
 from twiggy.quota_models import ProviderLease, QuotaWindow
 
 MINUTE = 60
@@ -175,7 +175,7 @@ class ProviderQuota:
             )
         return Reservation(lease, day, total, cost)
 
-    def finish(self, reservation: Reservation, reply: ProviderReply) -> None:
+    def finish(self, reservation: Reservation, reply: ProviderReply | None) -> None:
         with Session(self.engine) as session, session.begin():
             session.execute(select(func.pg_advisory_xact_lock(PROVIDER_LOCK)))
             released = session.scalar(
@@ -183,7 +183,7 @@ class ProviderQuota:
                 .where(ProviderLease.id == reservation.lease)
                 .returning(ProviderLease.id)
             )
-            if released and reply.usage is not None:
+            if released and reply is not None and reply.usage is not None:
                 usage = reply.usage
                 cost = self.cost(usage.prompt_tokens, usage.completion_tokens)
                 session.execute(
@@ -215,8 +215,12 @@ class LimitedProvider:
         reservation = await run_in_threadpool(
             self.quota.reserve, prompt, settings.genie_output_tokens
         )
-        async with asyncio.timeout(settings.genie_provider_seconds):
-            reply = await self.inner.complete(messages, tools)
+        try:
+            async with asyncio.timeout(settings.genie_provider_seconds):
+                reply = await self.inner.complete(messages, tools)
+        except DefinitiveProviderError:
+            await run_in_threadpool(self.quota.finish, reservation, None)
+            raise
         # When completion is uncertain, leave both its reservation and a bounded lease in place.
         await run_in_threadpool(self.quota.finish, reservation, reply)
         return reply

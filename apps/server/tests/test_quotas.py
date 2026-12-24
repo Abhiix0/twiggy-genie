@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from httpx2 import AsyncClient, MockTransport, Request, Response
 from pydantic import SecretStr
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
@@ -16,7 +17,7 @@ from twiggy import quotas
 from twiggy.cleanup_evaluators import cleanup
 from twiggy.config import Settings
 from twiggy.errors import DomainError
-from twiggy.genie_provider import Payload, ProviderReply
+from twiggy.genie_provider import GroqProvider, Payload, ProviderReply
 from twiggy.identity import token_hash
 from twiggy.main import create_app
 from twiggy.mcp_smoke import connect, mint
@@ -215,6 +216,43 @@ def test_timeout_cancel_and_missing_usage_keep_conservative_accounting(
             assert not session.scalars(select(ProviderLease.id)).all()
 
     asyncio.run(scenario())
+
+
+def test_definitive_provider_rejection_releases_concurrency_only(
+    db: Engine, quota_clock: datetime
+) -> None:
+    responses = iter(
+        [
+            Response(400, json={"error": {"message": "Synthetic provider rejection"}}),
+            Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": "Fixture"}}],
+                    "usage": {"prompt_tokens": 32, "completion_tokens": 8, "total_tokens": 40},
+                },
+            ),
+        ]
+    )
+
+    def complete(_: Request) -> Response:
+        return next(responses)
+
+    async def run() -> None:
+        settings = Settings(app_env="test", genie_provider_concurrency=1)
+        async with AsyncClient(transport=MockTransport(complete)) as http:
+            provider = LimitedProvider(
+                GroqProvider(http, SecretStr("fixture-only"), settings),
+                ProviderQuota(db, settings),
+            )
+            with pytest.raises(DomainError, match="HTTP 400"):
+                await provider.complete([], [])
+            assert (await provider.complete([], [])).message.content == "Fixture"
+        with Session(db) as session:
+            row = session.get(QuotaWindow, ("provider-day", int(quota_clock.timestamp())))
+            assert row and row.requests == 2 and row.tokens > 40
+            assert not session.scalars(select(ProviderLease.id)).all()
+
+    asyncio.run(run())
 
 
 def test_token_and_estimated_spending_ceilings_apply_independently(

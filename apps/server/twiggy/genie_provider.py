@@ -51,6 +51,10 @@ class Provider(Protocol):
     async def complete(self, messages: list[Payload], tools: list[Payload]) -> ProviderReply: ...
 
 
+class DefinitiveProviderError(DomainError):
+    """The provider returned a terminal response without usable completion usage."""
+
+
 class GroqProvider:
     def __init__(self, http: AsyncClient, key: SecretStr, settings: Settings) -> None:
         self.http = http
@@ -84,13 +88,14 @@ class GroqProvider:
         except HTTPError:
             raise DomainError(503, "PROVIDER_UNAVAILABLE", "The model connection failed.") from None
         if response.status_code != 200:
-            raise DomainError(
+            error = DefinitiveProviderError if 400 <= response.status_code < 500 else DomainError
+            raise error(
                 503, "PROVIDER_UNAVAILABLE", f"The model returned HTTP {response.status_code}."
             )
         try:
             return ProviderReply.model_validate_json(response.content)
         except ValidationError:
-            raise DomainError(
+            raise DefinitiveProviderError(
                 502, "PROVIDER_RESPONSE_INVALID", "The model response was invalid."
             ) from None
 
