@@ -456,9 +456,9 @@ def test_checkout_boundaries_and_concurrent_placement(
                 )
                 assert {code(item) for item in responses if item.is_error} == {"CONFIRMATION_USED"}
                 placed = next(success(item) for item in responses if not item.is_error)
-                assert len(order_state(db, owner).orders) == 1
+                (stored_order,) = order_state(db, owner).orders
                 assert placed["total_paise"] == quantity * chosen.price_paise
-                clock.now += timedelta(seconds=2)
+                clock.now = stored_order.preparing_due_at
                 await reject(
                     db,
                     owner,
