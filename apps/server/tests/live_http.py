@@ -12,7 +12,9 @@ async def live_server(app: FastAPI) -> AsyncIterator[str]:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="warning", lifespan="on", proxy_headers=False)
+        )
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             async with asyncio.timeout(5):

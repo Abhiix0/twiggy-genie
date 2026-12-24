@@ -39,6 +39,23 @@ def test_invalid_database_url_is_redacted() -> None:
     assert "sensitive-looking-input" not in str(failure.value)
 
 
+def test_production_settings_fail_closed_and_derive_internal_mcp_port() -> None:
+    config = Settings(_env_file=None, port=13200, groq_api_key=SecretStr("fixture-only"))  # type: ignore[call-arg]
+    assert config.genie_mcp_url == "http://127.0.0.1:13200/mcp"
+    assert not config.live_provider_enabled and not config.genie_eval_live_enabled
+    cases: list[tuple[dict[str, object], str]] = [
+        ({"genie_mcp_url": "https://externally-hosted.example/mcp"}, "Production GENIE_MCP_URL"),
+        ({"mcp_allowed_origins": ("https://*.example.com",)}, "MCP origins must be exact"),
+        ({"mcp_allowed_origins": ("http://frontend.example.com",)}, "must use HTTPS"),
+        ({"trusted_proxy_ips": ("0.0.0.0/0",)}, "Trusted proxies"),
+        ({"database_url": "postgresql+psycopg://db.example/db"}, "requires sslmode=verify-full"),
+        ({"genie_provider_budget_nanos": 5000}, "requires both token prices"),
+    ]
+    for settings, message in cases:
+        with pytest.raises(ValidationError, match=message):
+            Settings.model_validate({"app_env": "production", "port": 13200, **settings})
+
+
 def test_readiness_checks_postgresql_revision() -> None:
     connection = SecretStr(os.environ.get("P00_TEST_DATABASE_URL", ""))
     if not connection:

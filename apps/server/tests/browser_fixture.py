@@ -72,11 +72,10 @@ def main() -> None:
         app_env="test",
         supabase_url=PROJECT,
         genie_mcp_url=f"http://127.0.0.1:{port}/mcp",
+        genie_provider_mode="groq" if live else "disabled",
         genie_provider_requests=3 if live else 5,
         sim_speed_factor=1,
     )
-    if live and settings.groq_api_key is None:
-        raise RuntimeError("The authorized live smoke requires GROQ_API_KEY.")
     app = create_app(settings, genie_provider=None if live else BrowserProvider())
     key = ec.generate_private_key(ec.SECP256R1())
     public = jwt.algorithms.ECAlgorithm.to_jwk(key.public_key(), as_dict=True)

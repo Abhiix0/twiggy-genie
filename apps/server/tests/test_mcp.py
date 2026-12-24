@@ -28,6 +28,8 @@ from twiggy.mcp_smoke import MANDATORY_TOOLS, connect, mint, success
 from twiggy.models import AccessToken, Restaurant
 from twiggy.schemas import CartView
 
+FRONTEND_ORIGIN = "https://fixture-frontend.example.invalid"
+
 
 @pytest.fixture
 def clock() -> ManualClock:
@@ -46,7 +48,7 @@ def server(
             app_env="production",
             database_url=database_url,
             supabase_url=TEST_PROJECT,
-            mcp_allowed_origins=("http://127.0.0.1:3000",),
+            mcp_allowed_origins=(FRONTEND_ORIGIN,),
         ),
         order_clock=clock,
     )
@@ -196,7 +198,7 @@ def test_transport_security_and_reauthentication(server: FastAPI, db: Engine) ->
                 assert response.status_code == expected
             malformed = await http.post(
                 "/mcp",
-                headers={**auth, "Origin": "http://127.0.0.1:3000"},
+                headers={**auth, "Origin": FRONTEND_ORIGIN},
                 content=b"{",
             )
             assert malformed.status_code == 400 and malformed.json()["error"]["code"] == -32700

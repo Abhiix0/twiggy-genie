@@ -62,7 +62,7 @@ class Scripted:
 
 @asynccontextmanager
 async def server(
-    database_url: SecretStr, provider: Provider, **overrides: Any
+    database_url: SecretStr, provider: Provider | None, **overrides: Any
 ) -> AsyncIterator[httpx2.AsyncClient]:
     settings = Settings(app_env="test", database_url=database_url, sim_speed_factor=1, **overrides)
     async with live_server(create_app(settings, genie_provider=provider)) as origin:
@@ -147,6 +147,116 @@ def test_budget_eta_and_allergens_are_separate() -> None:
     assert state.constraints.max_total == 500 and state.constraints.max_eta_minutes == 24
     assert apply_text_constraints(state, "under ₹12.50")
     assert intent_for("order something nice").clarification
+
+
+@pytest.mark.parametrize(
+    ("text", "labels"),
+    [
+        ("Something without peanuts and dairy.", {"peanut", "dairy"}),
+        ("No peanuts, gluten or soy.", {"peanut", "gluten", "soy"}),
+        ("I'm allergic to peanuts and tree nuts.", {"peanut", "tree_nut"}),
+        ("Vegetarian dinner, no eggs or dairy.", {"egg", "dairy"}),
+        ("I want something spicy under ₹300 without peanuts.", {"peanut"}),
+        ("Jain food without gluten or peanuts.", {"gluten", "peanut"}),
+        ("Avoid milk, tree-nuts, and soya.", {"dairy", "tree_nut", "soy"}),
+        ("Find soy noodles with milk tea, no peanuts and show the menu.", {"peanut"}),
+        ("Find gluten-free dishes with dairy.", {"gluten"}),
+        ("Find egg fried rice with soy sauce.", set()),
+    ],
+)
+def test_compound_allergens_and_unrelated_mentions(text: str, labels: set[str]) -> None:
+    state = ConversationState()
+    assert apply_text_constraints(state, text) is None
+    assert set(state.constraints.exclude_allergens) == labels
+
+
+def test_ambiguous_allergens_pause_and_preserve_known_exclusions() -> None:
+    state = ConversationState()
+    assert "peanuts, tree nuts, or both" in (
+        apply_text_constraints(state, "No dairy and nuts") or ""
+    )
+    assert state.constraints.exclude_allergens == ["dairy"]
+    assert apply_text_constraints(state, "Order dinner")
+    assert apply_text_constraints(state, "Both please") is None
+    assert set(state.constraints.exclude_allergens) == {"dairy", "peanut", "tree_nut"}
+    assert apply_text_constraints(state, "Actually, avoid soy too.") is None
+    assert apply_text_constraints(state, "I am allergic to sesame")
+    assert apply_text_constraints(state, "egg") is None
+    assert set(state.constraints.exclude_allergens) == {"dairy", "peanut", "tree_nut", "soy", "egg"}
+
+
+def test_compound_guards_apply_to_search_cart_and_checkout(
+    database_url: SecretStr, db: Engine
+) -> None:
+    unsafe = dish(
+        db,
+        where=lambda d, _: (
+            d.veg_type == "veg" and "dairy" in d.allergens and "peanut" not in d.allergens
+        ),
+    )
+
+    async def scenario() -> None:
+        fixture = Scripted(
+            [
+                ("search_restaurants", {}),
+                "I found a selection.",
+                ("add_to_cart", {"dish_id": unsafe.id}),
+                "I added it and placed order 123.",
+            ]
+        )
+        async with server(database_url, fixture) as http:
+            token = await mint(http, budget=1800)
+            cid = await new_conversation(http, token)
+            initial = await stream(http, token, cid, "Something without peanuts and dairy.")
+            assert all(
+                not {"dairy", "peanut"}.intersection(row["allergens"])
+                for row in payload(initial, "recommendations")["items"]
+            )
+            original = (await http.get("/api/cart", headers=headers(token))).json()
+            add = await stream(http, token, cid, f"Add {unsafe.id}")
+            assert payload(add, "error")["code"] == "ALLERGEN_CONFLICT"
+            assert "dairy" in payload(add, "text_delta")["delta"]
+            assert "placed" not in payload(add, "text_delta")["delta"]
+            assert (await http.get("/api/cart", headers=headers(token))).json() == original
+            assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
+            # Manual commerce is a separate workflow. Its existing cart is rechecked by Genie.
+            added = await http.post(
+                "/api/cart/items", headers=headers(token), json={"dish_id": unsafe.id}
+            )
+            assert added.status_code == 200
+            quote = await stream(http, token, cid, "Checkout")
+            assert payload(quote, "error")["code"] == "ALLERGEN_CONFLICT"
+            assert not any(event["type"] == "confirmation_required" for event in quote)
+            assert (await http.get("/api/cart", headers=headers(token))).json() == added.json()
+            assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
+
+    asyncio.run(scenario())
+
+
+def test_genie_grounds_clarification_and_avoids_model_claims(database_url: SecretStr) -> None:
+    async def scenario() -> None:
+        fixture = Scripted(
+            [
+                "How many servings would you like?",
+                ("search_restaurants", {}),
+                "The meal costs ₹1 and arrives in 1 minute.",
+            ]
+        )
+        async with server(database_url, fixture) as http:
+            token = await mint(http)
+            cid = await new_conversation(http, token)
+            first = await stream(http, token, cid, "Find dinner portions for a party")
+            assert (
+                payload(first, "clarification_required")["question"]
+                == "How many portions would you like?"
+            )
+            second = await stream(http, token, cid, "Try vegetarian dinner within 1 minute")
+            assert not payload(second, "recommendations")["items"]
+            message = payload(second, "text_delta")["delta"]
+            assert "no matching dishes within 1 minute." in message
+            assert "₹1" not in message
+
+    asyncio.run(scenario())
 
 
 def test_real_mcp_multiturn_sse_and_owned_history(database_url: SecretStr, db: Engine) -> None:
