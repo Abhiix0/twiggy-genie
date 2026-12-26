@@ -84,6 +84,24 @@ EXCLUSION_WORDS = {
 ALLERGEN = "|".join(sorted(EXCLUSION_WORDS, key=len, reverse=True))
 ALLERGEN_LIST = rf"\b((?:{ALLERGEN})(?:(?:\s*,\s*|\s+(?:aur|and|ya|or)\s+)(?:{ALLERGEN}))*)\b"
 MEAT = r"(?:chicken|mutton|fish|meat|pork|beef)"
+NON_INGREDIENT_NEGATIONS = {
+    "abhi",
+    "order",
+    "karna",
+    "kar",
+    "karo",
+    "cancel",
+    "cancellation",
+    "haan",
+    "han",
+    "yes",
+    "it",
+    "do",
+    "chahiye",
+    "chaiye",
+    "dikhao",
+    "show",
+}
 
 
 def number(text: str) -> str:
@@ -195,16 +213,23 @@ def interpret(raw: str) -> LanguageTurn:
     text = re.sub(rf"\bbina\s+{ALLERGEN_LIST}\s+ke\b", exclude, text)
     text = re.sub(rf"{ALLERGEN_LIST}\s+ke\s+bina\b", exclude, text)
     text = re.sub(rf"\b(?:without|exclude|avoid)\s+{ALLERGEN_LIST}", exclude, text)
+    text = re.sub(rf"\b(?:spicy|teekha|tikha)\s+{NO}(?:\s+chahiye)?\b", "mild", text)
     ingredient = re.search(
         rf"\b({MEAT}|onion|garlic)[\s,]+(?:{NO}|mat dena)\b|"
         rf"\b(?:without|no) ({MEAT}|onion|garlic)\b|"
         r"\bbina ([\w-]+(?: [\w-]+){0,2}) ke\b|\b([\w-]+) ke bina\b",
         text,
     )
-    if ingredient and not re.search(r"\b(?:agar|unless|only if|if)\b", text):
-        name = next(group for group in ingredient.groups() if group)
-        normalized = text[: ingredient.start()] + text[ingredient.end() :]
-        return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=name)
+    hypothetical = re.search(r"\b(?:agar|unless|only if|if)\b", text)
+    if not hypothetical and not re.match(r"\s*(?:haan|han)\b", text):
+        if ingredient:
+            name = next(group for group in ingredient.groups() if group)
+            normalized = text[: ingredient.start()] + text[ingredient.end() :]
+            return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=name)
+        negative = re.search(rf"\b([a-z][\w-]*)[\s,]+(?:{NO}|mat dena)\b", text)
+        if negative and negative[1] not in NON_INGREDIENT_NEGATIONS:
+            normalized = text[: negative.start()] + text[negative.end() :]
+            return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=negative[1])
     if uncertain_action or re.search(rf"\b(?:{NO}|mat)\b", text):
         applicable = re.split(r"\b(?:agar|unless|only if|if)\b", text, maxsplit=1)[0]
         return LanguageTurn(applicable, True, clarify=True)

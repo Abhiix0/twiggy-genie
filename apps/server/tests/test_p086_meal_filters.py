@@ -111,3 +111,30 @@ def test_unknown_ingredient_stays_blocked_until_user_chooses_supported_diet(
             assert order_state(db, owner) == before
 
     asyncio.run(run())
+
+
+def test_unlisted_ingredient_is_not_forgotten_on_a_later_named_meal(
+    database_url: SecretStr, db: Engine
+) -> None:
+    async def run() -> None:
+        async with server(database_url, None, genie_provider_mode="disabled") as http:
+            token = await mint(http, city="Hyderabad", diet="nonveg", allergens=[], budget=1000)
+            owner, _ = owner_token(db, token)
+            room = await new_conversation(http, token)
+            before = order_state(db, owner)
+            for message in (
+                "Mujhe dinner chahiye paneer nahi",
+                "Mujhe dinner mein paneer dikhao",
+                "Add the first one",
+                "checkout",
+            ):
+                result = await stream(http, token, room, message)
+                assert "cannot verify" in payload(result, "clarification_required")["question"]
+                assert not any(event["type"] == "recommendations" for event in result)
+                assert order_state(db, owner) == before
+            await stream(http, token, room, "clear my request constraints")
+            result = await stream(http, token, room, "Mujhe dinner mein paneer dikhao")
+            assert payload(result, "recommendations")["items"]
+            assert order_state(db, owner) == before
+
+    asyncio.run(run())
