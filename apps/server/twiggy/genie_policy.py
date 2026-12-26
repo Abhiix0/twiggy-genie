@@ -496,7 +496,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.budget_clarification = None
         state.budget_request = None
         state.quota_request = None
-        state.recommendations = []
+        state.clear_selection()
         state.cuisine, state.min_spice, state.max_spice = None, None, None
         return "Which meal would you like to look for?"
     allergens, state.allergen_clarification = read_allergen_exclusions(
@@ -506,7 +506,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
     if combined != state.constraints.exclude_allergens:
         state.constraints.exclude_allergens = combined
         # Changing the eligible set must never silently re-number prior recommendations.
-        state.recommendations = []
+        state.clear_selection()
     max_total, max_eta, budget_issue = requested_limits(normalized)
     old = state.constraints
     revised = max_total is not None and budget_issue is None and REVISE_BUDGET.match(normalized)
@@ -540,7 +540,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
     except ValueError:
         return "What budget or delivery time limit should I use?"
     if state.constraints != old:
-        state.recommendations = []
+        state.clear_selection()
     prior_preferences = (state.cuisine, state.min_spice, state.max_spice)
     if ANY_CUISINE.search(normalized):
         state.cuisine = None
@@ -564,7 +564,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
     elif re.search(r"(?<!less )(?<!more )\bspicy\b", normalized):
         state.min_spice, state.max_spice = 3, None
     if prior_preferences != (state.cuisine, state.min_spice, state.max_spice):
-        state.recommendations = []
+        state.clear_selection()
     if budget_issue:
         state.budget_clarification = budget_issue
     elif max_total is not None:

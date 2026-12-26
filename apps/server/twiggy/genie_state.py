@@ -68,6 +68,13 @@ class ConversationState(BaseModel):
     min_spice: int | None = None
     max_spice: int | None = None
 
+    def clear_selection(self) -> None:
+        self.recommendations = []
+        self.recommendation_portions = 1
+        self.recommendation_profile_version = None
+        self.recommendation_cart_version = None
+        self.selected_dish_id = None
+
 
 class CreateConversation(Input):
     title: str = Field(default="New conversation", min_length=1, max_length=80)
@@ -335,11 +342,23 @@ class Store:
             value["pending"]["credential"] = state.pending.credential.get_secret_value()
         row.state = value
 
-    def checkpoint(self, turn: ActiveTurn) -> None:
+    def checkpoint(self, turn: ActiveTurn, revoke: Pending | None = None) -> None:
         with Session(self.engine) as session, session.begin():
             active = self.active(session, turn)
             if active is None:
                 raise DomainError(409, "TURN_INTERRUPTED", "This turn is no longer active.")
+            if revoke is not None:
+                session.execute(
+                    update(CheckoutConfirmation)
+                    .where(
+                        CheckoutConfirmation.user_id == turn.owner,
+                        CheckoutConfirmation.token_hash
+                        == token_hash(revoke.credential.get_secret_value()),
+                        CheckoutConfirmation.consumed_at.is_(None),
+                        CheckoutConfirmation.invalidated_at.is_(None),
+                    )
+                    .values(invalidated_at=datetime.now(UTC))
+                )
             self.save_state(self.owned(session, turn.owner, turn.conversation_id), turn.state)
 
     def trace(self, turn: ActiveTurn, trace: TraceView) -> None:

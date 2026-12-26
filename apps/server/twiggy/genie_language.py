@@ -129,13 +129,12 @@ def interpret(raw: str) -> LanguageTurn:
         rf"(?:(?:abhi )?(?:order )?mat (?:karo|karna)|(?:order )?{NO} (?:karna|chahiye))", command
     ):
         return LanguageTurn("No", True)
-    # Mixed affirmations, hypotheticals and negated cancellations never become commands.
-    if (
+    # Restriction extraction still runs for a message that cannot authorize an action.
+    uncertain_action = bool(
         re.search(r"\b(?:agar|lekin|unless|only if|if|but)\b", text)
         or (re.match(r"(?:haan|han)\b", text) and not re.fullmatch(r"(?:haan|han)", command))
         or re.search(r"\b(?:cancel|cancellation)\b.*\bmat\b", text)
-    ):
-        return LanguageTurn(text, True, clarify=True)
+    )
     if re.fullmatch(rf"dono(?: {NO} chahiye| avoid karo)?", command):
         return LanguageTurn("both", True)
     for pattern, replacement in EXACT:
@@ -179,8 +178,9 @@ def interpret(raw: str) -> LanguageTurn:
     )
     text = re.sub(rf"\b(?:without|exclude|avoid)\s+{ALLERGEN_LIST}", exclude, text)
     text = re.sub(rf"\bchicken {NO}(?: chahiye)?\b", "", text)
-    if re.search(rf"\b(?:{NO}|mat)\b", text):
-        return LanguageTurn(text, True, clarify=True)
+    if uncertain_action or re.search(rf"\b(?:{NO}|mat)\b", text):
+        applicable = re.split(r"\b(?:agar|unless|only if|if)\b", text, maxsplit=1)[0]
+        return LanguageTurn(applicable, True, clarify=True)
 
     if match := re.fullmatch(rf"({NUMBER}) plates? (.+?) order kar do", " ".join(text.split())):
         return LanguageTurn(f"Order {match[2]} for {number(match[1])}", True)

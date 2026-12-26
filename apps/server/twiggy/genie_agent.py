@@ -1073,8 +1073,7 @@ class Runner:
             state.recommendation_cart_version != self.cart["version"]
             or state.recommendation_profile_version != self.turn.profile_version
         ):
-            state.recommendations = []
-            state.selected_dish_id = None
+            state.clear_selection()
             await self.checkpoint()
         pending = state.pending
         if pending and pending.display.stage in {"placing", "uncertain"}:
@@ -1125,15 +1124,12 @@ class Runner:
             return
         if pending is not None:
             self.invalidate("invalidated")
-            await self.checkpoint()
         address_request = (
             r"\b(?:delivery address|change (?:my |the )?address|set (?:my |the )?address)\b"
         )
         if re.search(address_request, text, re.I):
             self.say("Update your delivery address through your profile.")
             return
-        if outside_delivery_city(text, self.turn.delivery_city):
-            raise DomainError(409, "CITY_MISMATCH", "Search within your profile’s delivery city.")
         if state.quota_request is not None:
             original, state.quota_request = state.quota_request, None
             if normalized in {"food", "budget", "food budget", "my food budget"}:
@@ -1161,6 +1157,7 @@ class Runner:
             self.say(f"Your default food budget is ₹{default:,.2f} per order.")
             return
         uses_budget = bool(FOOD_BUDGET.search(normalized))
+        prior_constraints = state.constraints.model_copy(deep=True)
         question = apply_text_constraints(
             state, FOOD_BUDGET.sub("", normalized) if uses_budget else text
         )
@@ -1168,7 +1165,13 @@ class Runner:
             default = self.cart["default_budget_paise"] // PAISE_PER_RUPEE
             previous = state.constraints.max_total
             state.constraints.max_total = default if previous is None else min(previous, default)
-            state.recommendations = []
+            state.clear_selection()
+        if question or interpretation.clarify or prior_constraints != state.constraints:
+            state.clear_selection()
+            tightened = prior_constraints != state.constraints or question is not None
+            await self.write(self.store.checkpoint, self.turn, pending if tightened else None)
+        if outside_delivery_city(text, self.turn.delivery_city):
+            raise DomainError(409, "CITY_MISMATCH", "Search within your profile’s delivery city.")
         if question:
             if interpretation.browse and state.localized_browse_request is None:
                 state.localized_browse_request = redact(text)
