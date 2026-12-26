@@ -74,6 +74,10 @@ MONEY_CUE = re.compile(r"₹|\brs\.?\s*\d|\binr\b|\bbudget\b", re.I)
 REVISE_BUDGET = re.compile(
     r"^(?:actually |please )?(?:change|set|raise|increase|lower|revise) (?:my |the )?budget to\b"
 )
+REVISE_UNIT_BUDGET = re.compile(
+    r"^(?:actually |please )?(?:change|set|raise|increase|lower|revise) "
+    r"(?:my |the )?per[ -]item (?:budget|limit) to\b"
+)
 NEGATION = re.compile(
     r"\b(?:do not|don't|never|instead of|what if|if i|should i|would you|unless|only if)\b", re.I
 )
@@ -90,7 +94,7 @@ QUANTITY_WORDS = dict(
     zip("one two three four five six seven eight nine ten".split(), range(1, 11), strict=True)
 )
 QUANTITY = rf"(?:\d{{1,3}}|{'|'.join(QUANTITY_WORDS)})"
-PER_UNIT = re.compile(r"\b(each|per person|per (?:item|dish|portion|meal|serving))\b")
+PER_UNIT = re.compile(r"\b(each|per[ -]person|per[ -](?:item|dish|portion|meal|serving))\b")
 PERSON_COUNT = re.compile(rf"\bfor ({QUANTITY}) (?:people|persons|diners|guests)\b")
 ITEM_COUNT = re.compile(rf"\bfor ({QUANTITY}) (?:items|dishes|portions|meals|servings)\b")
 ORDER_PREFIX = r"(?:please )?(?:(?:i want to |i'd like to |can you )?order(?: me)?|get me)"
@@ -129,6 +133,7 @@ TOOL_RECOVERY = {
     "DISH_NOT_DISCOVERED": "Find the dish with search or get_menu and use its returned ID.",
     "CART_RESTAURANT_CONFLICT": "Keep the existing cart and ask which restaurant to use.",
     "REQUEST_BUDGET_EXCEEDED": "Keep the explicit budget and look for a cheaper option.",
+    "UNIT_PRICE_EXCEEDED": "Keep the price ceiling per item and find a cheaper dish.",
     "ETA_EXCEEDED": "Keep the deadline and look for eligible dishes with a shorter ETA.",
     "ALLERGEN_CONFLICT": "Keep the exclusions and find a compatible alternative.",
     "DIET_VIOLATION": "Keep the diet restriction and find a compatible alternative.",
@@ -140,6 +145,7 @@ COMMERCE_FEEDBACK = {
     "ALLERGEN_CONFLICT": "The proposed cart contains an excluded allergen. Try an alternative.",
     "DIET_VIOLATION": "The proposed cart conflicts with your diet. Try an alternative.",
     "REQUEST_BUDGET_EXCEEDED": "That exceeds your budget. Try fewer portions or a cheaper dish.",
+    "UNIT_PRICE_EXCEEDED": "That dish exceeds your price limit per item. Try a cheaper dish.",
     "ETA_EXCEEDED": "That exceeds your time limit. Try a dish with a shorter delivery estimate.",
     "RESTAURANT_CLOSED": "The restaurant is closed. Try another open restaurant.",
     "CART_RESTAURANT_CONFLICT": "Your cart uses a different restaurant. Which should I use?",
@@ -293,35 +299,82 @@ def quantity_edit(text: str) -> int | Literal["increment"] | None:
     return None
 
 
-def requested_limits(text: str) -> tuple[int | None, int | None, str | None]:
+@dataclass(frozen=True)
+class RequestLimits:
+    total: int | None
+    unit: int | None
+    minutes: int | None
+    issue: str | None
+
+
+def parse_limits(text: str) -> RequestLimits:
     times = [int(value) for value in ETA.findall(text)]
     if times and (concluding := IMPLICIT_ETA.search(text)):
         times.append(int(concluding[1]))
     minutes = min(times, default=None)
-    amounts = [match["amount"] for match in CAP.finditer(text)]
+    amounts = list(CAP.finditer(text))
+    totals: list[int] = []
+    unit_prices: list[int] = []
+    ask_total = "What is the maximum total budget for the whole order?"
     issue = None
-    valid = [int(value.replace(",", "")) for value in amounts if WHOLE_RUPEES.fullmatch(value)]
-    if len(valid) != len(amounts) or (not valid and MONEY_CUE.search(text)):
+    if not amounts and MONEY_CUE.search(text):
         issue = "What is your maximum total budget in whole rupees?"
-    if valid and (units := PER_UNIT.findall(text)):
-        people, items = PERSON_COUNT.search(text), ITEM_COUNT.search(text)
-        if units == ["each"]:
-            count = None if people and items else people or items
-        else:
-            count = people if units == ["per person"] else items
-        if (
-            len(units) != 1
-            or len(amounts) != 1
-            or count is None
-            or "total" in text
-            or not portion_count(count[1])
-        ):
-            return None, minutes, "What is the maximum total budget for the whole order?"
-        valid[0] *= portion_count(count[1])
-    if any(value > MAX_RUPEES for value in valid):
-        valid = [value for value in valid if value <= MAX_RUPEES]
-        issue = "What is your maximum total budget in whole rupees?"
-    return min(valid, default=None), minutes, issue
+    for index, match in enumerate(amounts):
+        amount = match["amount"]
+        if not WHOLE_RUPEES.fullmatch(amount) or len(amount.replace(",", "")) > 12:
+            issue = "What is your maximum total budget in whole rupees?"
+            continue
+        value = int(amount.replace(",", ""))
+        if value > MAX_RUPEES:
+            issue = "What is your maximum total budget in whole rupees?"
+            continue
+
+        end = amounts[index + 1].start() if index + 1 < len(amounts) else len(text)
+        clause = text[match.end() : end].lstrip()
+        marker = PER_UNIT.match(clause)
+        scope = marker[1].replace("-", " ") if marker else None
+        if scope is None and index == 0 and REVISE_UNIT_BUDGET.match(text):
+            scope = "per item"
+        if scope is None:
+            totals.append(value)
+            continue
+
+        people, items = list(PERSON_COUNT.finditer(clause)), list(ITEM_COUNT.finditer(clause))
+        if not people and not items and len(amounts) == 1:
+            prefix = text[: match.start()]
+            people, items = list(PERSON_COUNT.finditer(prefix)), list(ITEM_COUNT.finditer(prefix))
+        if scope == "each" and bool(people) == bool(items):
+            issue = ask_total
+            continue
+        per_person = scope == "per person" or (scope == "each" and bool(people))
+        matching, opposing = (people, items) if per_person else (items, people)
+        if not per_person:
+            unit_prices.append(value)
+        if opposing or len(matching) > 1 or (per_person and not matching):
+            issue = ask_total
+        elif matching:
+            count = portion_count(matching[0][1])
+            if count and value * count <= MAX_RUPEES:
+                totals.append(value * count)
+            else:
+                issue = ask_total
+
+    return RequestLimits(min(totals, default=None), min(unit_prices, default=None), minutes, issue)
+
+
+def requested_limits(text: str) -> tuple[int | None, int | None, str | None]:
+    limits = parse_limits(text)
+    return limits.total, limits.minutes, limits.issue
+
+
+def limits_only(text: str) -> bool:
+    limits = parse_limits(text)
+    if not any(value is not None for value in (limits.total, limits.unit, limits.minutes)):
+        return False
+    remainder = REVISE_UNIT_BUDGET.sub("", REVISE_BUDGET.sub("", text))
+    remainder = ITEM_COUNT.sub("", PERSON_COUNT.sub("", PER_UNIT.sub("", remainder)))
+    remainder = CAP.sub("", ETA.sub("", remainder))
+    return bool(re.fullmatch(r"(?:[\s,.!?;]|\b(?:and|total)\b)*", remainder))
 
 
 @dataclass(frozen=True)
@@ -514,7 +567,8 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.constraints.exclude_allergens = combined
         # Changing the eligible set must never silently re-number prior recommendations.
         state.clear_selection()
-    max_total, max_eta, budget_issue = requested_limits(normalized)
+    limits = parse_limits(normalized)
+    max_total, max_eta, budget_issue = limits.total, limits.minutes, limits.issue
     old = state.constraints
     revised = max_total is not None and budget_issue is None and REVISE_BUDGET.match(normalized)
     diet = next(
@@ -538,6 +592,11 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
                 (n for n in (old.max_total, max_total) if n is not None),
                 default=None,
             ),
+            max_unit_price=limits.unit
+            if limits.unit is not None
+            and budget_issue is None
+            and REVISE_UNIT_BUDGET.match(normalized)
+            else min((n for n in (old.max_unit_price, limits.unit) if n is not None), default=None),
             max_eta_minutes=min(
                 (n for n in (old.max_eta_minutes, max_eta) if n is not None), default=None
             ),
@@ -596,6 +655,7 @@ def apply_tool_constraints(name: str, args: Payload, constraints: CartConstraint
     price = "max_price" if name in {"search_restaurants", "get_menu"} else "max_total"
     for key, limit in (
         (price, constraints.max_total),
+        ("max_price" if price == "max_price" else "max_unit_price", constraints.max_unit_price),
         ("max_eta_minutes", constraints.max_eta_minutes),
     ):
         if limit is not None:
@@ -620,6 +680,12 @@ def check_quote(quote: Payload, constraints: CartConstraints) -> None:
     if eta is not None and quote["eta_minutes"] is not None and quote["eta_minutes"] > eta:
         raise DomainError(409, "ETA_EXCEEDED", "The cart exceeds your requested delivery time.")
     for item in quote["items"]:
+        if constraints.max_unit_price is not None:
+            price = item["unit_price_paise"] if "unit_price_paise" in item else item["price_paise"]
+            if price > constraints.max_unit_price * PAISE_PER_RUPEE:
+                raise DomainError(
+                    409, "UNIT_PRICE_EXCEEDED", "A dish exceeds your price limit per item."
+                )
         if constraints.diet and not diet_allows(
             constraints.diet, item["veg_type"], item["jain_friendly"]
         ):

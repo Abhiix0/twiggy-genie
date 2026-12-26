@@ -37,6 +37,7 @@ from twiggy.genie_policy import (
     check_quote,
     grounded_clarification,
     intent_for,
+    limits_only,
     localized_catalogue,
     mentioned_order,
     normalize,
@@ -529,7 +530,8 @@ class Runner:
             args["cuisine"] = request.cuisine
         cap = state.constraints.max_total
         if cap is not None:
-            args["max_price"] = cap // portions
+            unit_limit = cap // portions
+            args["max_price"] = min(args.get("max_price", unit_limit), unit_limit)
         result = await self.tool(bridge, "search_restaurants", args)
         matches = recommendations("search_restaurants", result)
         if request.query:
@@ -1252,6 +1254,9 @@ class Runner:
             return
         if interpretation.clarify:
             self.clarify("Please clarify what you’d like me to do.")
+            return
+        if limits_only(normalized):
+            self.say("I saved these limits for your next request.")
             return
         if interpretation.alternative:
             dish_name, cheaper = interpretation.alternative

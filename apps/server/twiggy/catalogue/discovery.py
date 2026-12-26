@@ -67,7 +67,11 @@ def collect_matches(
         (value for value in (active.max_eta_minutes, filters.max_eta_minutes) if value is not None),
         default=None,
     )
-    price_limit = filters.max_price * PAISE_PER_RUPEE if filters.max_price is not None else None
+    requested = filters.max_price * PAISE_PER_RUPEE if filters.max_price is not None else None
+    price_limit = min(
+        (value for value in (active.max_unit_price_paise, requested) if value is not None),
+        default=None,
+    )
     for restaurant, dish in candidates:
         if (
             (filters.cuisine is not None and restaurant.cuisine != filters.cuisine)

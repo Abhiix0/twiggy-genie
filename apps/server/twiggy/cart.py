@@ -41,7 +41,11 @@ def snapshot(basket: Basket) -> CartView:
                     result.travel_minutes,
                     available=available,
                     constraint_match=diet_allows(diet, line.dish.veg_type, line.dish.jain_friendly)
-                    and not allergen_conflict(line.dish.allergens, excluded),
+                    and not allergen_conflict(line.dish.allergens, excluded)
+                    and (
+                        constraints.max_unit_price_paise is None
+                        or line.dish.price_paise <= constraints.max_unit_price_paise
+                    ),
                 ),
                 quantity=line.quantity,
                 line_total_paise=line.quantity * line.dish.price_paise,
@@ -78,9 +82,15 @@ def prepare(session: Session, user_id: UUID, expected_version: int | None) -> Ba
 
 def tighten(saved: ActiveConstraints, request: CartConstraints) -> ActiveConstraints:
     request_paise = request.max_total * PAISE_PER_RUPEE if request.max_total is not None else None
+    unit_paise = (
+        request.max_unit_price * PAISE_PER_RUPEE if request.max_unit_price is not None else None
+    )
     return ActiveConstraints(
         max_total_paise=min(
             (v for v in (saved.max_total_paise, request_paise) if v is not None), default=None
+        ),
+        max_unit_price_paise=min(
+            (v for v in (saved.max_unit_price_paise, unit_paise) if v is not None), default=None
         ),
         max_eta_minutes=min(
             (v for v in (saved.max_eta_minutes, request.max_eta_minutes) if v is not None),

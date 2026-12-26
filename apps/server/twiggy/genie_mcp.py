@@ -116,7 +116,9 @@ def provider_tool(name: str, description: str, schema: Payload) -> Payload:
             {"diet", "veg_only", "exclude_allergens", "max_eta_minutes", "offset", "limit"}
         )
     if name in EDITS:
-        managed.update({"max_total", "max_eta_minutes", "diet", "exclude_allergens"})
+        managed.update(
+            {"max_total", "max_unit_price", "max_eta_minutes", "diet", "exclude_allergens"}
+        )
     required = schema.get("required", [])
     properties = {
         key: compact_schema(value, schema.get("$defs", {}))
