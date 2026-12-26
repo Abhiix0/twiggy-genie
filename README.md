@@ -10,22 +10,32 @@ P06.6 adds deterministic compound allergen handling and PostgreSQL-backed evalua
 
 ## Production acceptance
 
-The public web app is at [twiggy-genie-rho-ecru.vercel.app](https://twiggy-genie-rho-ecru.vercel.app) and the API is at [twiggy-genie-api-ua19.onrender.com](https://twiggy-genie-api-ua19.onrender.com). Public liveness, database readiness, evaluator token issuance, authenticated MCP and the provider-free Genie event stream passed. The Vercel sign-in and signup forms are enabled. Hosted sign-in with the disposable account and public live-model behavior remain under verification. See the [production acceptance report](docs/p08-report.md#final-public-acceptance) for evidence and limitations. [Successful hosted CI run on `f7e5e4d`](https://github.com/Abhiix0/twiggy-genie/actions/runs/51649190754)
+P08.1 verified public readiness, isolated evaluator issuance, authenticated MCP, simulated checkout and repeated provider-free Genie SSE. The fresh production checkout entered preparation after two seconds, and cancellation was rejected. Two replacement disposable signups await email confirmation after the original login returned `AUTH_FAILED`. Hosted Groq verification remains open. Abhi confirmed both production aliases were on `54a41103f715e5335a1778f1feb497221e5cde2f` during this verification. All four jobs passed for that revision. [P08.1 evidence](docs/p08.1-report.md) · [Public frontend](https://twiggy-genie-rho-ecru.vercel.app) · [Public backend](https://twiggy-genie-api-ua19.onrender.com) · [Verified GitHub Actions run 51655416160](https://github.com/Abhiix0/twiggy-genie/actions/runs/51655416160)
 
-External evaluators mint a fresh bearer with `POST /api/eval/token` and send `Authorization: Bearer <token>` to the public backend's exact [MCP endpoint](https://twiggy-genie-api-ua19.onrender.com/mcp). The official SDK discovered all eight mandatory tools on the public service. [SDK smoke command and client configuration](docs/p03-mcp.md)
+External evaluators mint a fresh bearer with `POST /api/eval/token` and send `Authorization: Bearer <token>` to the public backend's exact MCP endpoint. The official SDK discovered all eight mandatory tools and the four additional cart-editing tools in both supported protocol modes. [Public MCP](https://twiggy-genie-api-ua19.onrender.com/mcp) · [SDK smoke and client configuration](docs/p03-mcp.md)
 
 The token request accepts `{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}`. An external MCP client uses Streamable HTTP with the endpoint above and the returned bearer. This read-only smoke command mints its own evaluator token and lists tools, searches the catalogue and opens a menu.
 
 ```powershell
 Set-Location apps/server
 uv run --locked python -m twiggy.mcp_smoke --url https://twiggy-genie-api-ua19.onrender.com/mcp
+uv run --locked python -m twiggy.mcp_smoke --url https://twiggy-genie-api-ua19.onrender.com/mcp --mode modern
 ```
 
 ## Evaluation status
 
-P06 exercised all 40 supplied intents with a deterministic provider over real authenticated Genie SSE, official MCP HTTP transport, and PostgreSQL. The final fixture run recorded 17 passes, 17 task failures, six safe-unavailable cases and zero observed constraint violations. Abhi authorized fixture runs only. The P06 live count is **0 of 40**, so live task success, constraint-violation rate, mean tool calls, latency, token usage, and estimated cost are unmeasured. The configured live target is Groq `openai/gpt-oss-20b`. The competition's live evaluation minimum remains open. [P06 evidence, per-intent outcomes and reproduction commands](docs/p06-report.md)
+P06 exercised all 40 supplied intents with a deterministic provider over authenticated Genie SSE, official MCP HTTP transport and PostgreSQL. That phase recorded 17 passes, 17 task failures, six safe-unavailable cases, zero observed constraint violations and **zero live model-backed cases**. [P06 historical evidence](docs/p06-report.md)
 
-P08 attempted all 40 original intents on Groq `openai/gpt-oss-20b` using the production-equivalent local API. The baseline includes 25 valid cases with an actual model response. Across all 40 cases it recorded 17 passes (42.5%), eight safe-unavailable outcomes, seven task failures and eight provider errors. There were zero observed constraint violations or unauthorized orders. The mean was 1.60 tool calls per case. Mean, median and P95 latency were 18.01, 25.25 and 26.13 seconds, including request pacing. Groq reported 52,214 prompt and 4,658 completion tokens for the turns with usage, equivalent to $0.01055 at uncached list prices. Total cost is unmeasured for the two HTTP 400 replies. [Per-intent baseline](docs/p08-live-baseline.csv) · [Evidence and reproduction](docs/p08-report.md)
+P08 met the competition minimum with 25 valid model-backed cases using Groq `openai/gpt-oss-20b` on the production-equivalent local API. Across all 40 original intents it recorded 17 passes (42.5%), eight safe-unavailable outcomes, seven task failures, eight provider errors, zero observed constraint violations and zero unauthorized orders. The mean was 1.60 MCP calls per case. Mean, median and P95 latency were 18.01, 25.25 and 26.13 seconds, including request pacing. Groq reported 52,214 prompt and 4,658 completion tokens for turns with usage, equivalent to $0.01055 at uncached list prices. Total cost is unmeasured for the two HTTP 400 replies. [Original per-intent baseline](docs/p08-live-baseline.csv) · [P08 evidence and live evaluation instructions](docs/p08-report.md)
+
+To reproduce fixture results, use a seeded loopback PostgreSQL database named `twiggy_p06_*`, set `P06_TEST_DATABASE_URL` to its URL, and run from `apps/server`.
+
+```powershell
+uv run --locked python -m twiggy.eval_runner --mode fixture --case 4 --case 9 --require-pass --output ../../.local/eval-smoke
+uv run --locked python -m twiggy.eval_runner --mode fixture --output ../../.local/eval-full
+```
+
+Use a fresh output directory for each run. P08.2 recorded 10 of 10 passes in the priority fixture rerun and 24 of 40 in the full fixture run, with zero observed violations or unauthorized orders. The unchanged competition manifest and scorer were used. Live P08.2 verification remains open. [P08.2 regression results and walkthrough](docs/p08.2-report.md)
 
 ## Run locally
 
@@ -67,7 +77,7 @@ The web process defaults to `http://127.0.0.1:8000` for the backend. To override
 5. Follow the [P02 checkout walkthrough](docs/p02-api.md#abhis-walkthrough) in a disposable database. Check a stale preview, one successful order, a rejected placement retry, cancellation, and ownership isolation.
 6. Follow the [Genie walkthrough](docs/genie-api.md#abhis-walkthrough) for streamed recommendations, cart changes, explicit approval, order tracking, and the reproducible provider-fixture test.
 
-The existing extract at `data/twiggy_genie_v1/` is the canonical input. Dataset redistribution permission remains to be confirmed with the competition brief. Keep separately obtained originals in an ignored path such as `data/raw/`.
+The canonical extract is at `data/twiggy_genie_v1/`. The dataset instructions designate it for seeding and evaluating the competition build. The original ZIP SHA-256 verified as `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`. Public redistribution permission remains unverified. Keep the archive in an ignored location such as `data/raw/`. [Dataset instructions](data/twiggy_genie_v1/README.md)
 
 ## Reproduce CI checks
 

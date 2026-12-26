@@ -2,6 +2,8 @@
 
 **Status PARTIAL.** The 40-intent baseline cleared the competition minimum with 25 valid model-backed outcomes on the production-equivalent local stack. The public backend, evaluator authentication and MCP commerce now pass the core checks. Public live model use awaits verification of the Render key's Groq plan. Direct Supabase rejected the saved browser test account credentials.
 
+The results below are the historical P08 record. Fresh production acceptance and subsequent deterministic agent verification are recorded alongside it. [P08.1 production acceptance](p08.1-report.md) · [P08.2 agent quality](p08.2-report.md)
+
 ## Final public acceptance
 
 Abhi corrected the Render and Vercel production settings before these tests. Public `/healthz` and `/api/ready` returned HTTP 200. Vercel `/api/session` returned `configured: true, signedIn: false`. Public unauthenticated `/api/commerce/cart` returned 401. An invalid evaluator profile returned 422. A missing and invalid bearer each returned 401 at exact `/mcp`, and `/mcp/` returned 404 without redirect.

@@ -1,6 +1,6 @@
 # Evaluation and verification plan
 
-The P06 fixture runs exercise all 40 original intents over real PostgreSQL, Uvicorn SSE and MCP transport. Live case count remains zero under Abhi's fixture-only authorization. The report keeps fixture results separate from the P04 synthetic Groq probe and the P05 live discovery failure. [P06 results and walkthrough](p06-report.md) · [Scoring methodology](p06-methodology.md)
+P06 exercised all 40 original intents over PostgreSQL, Uvicorn SSE and MCP with a deterministic provider. That phase completed zero live cases. P08 later met the competition minimum with 25 valid model-backed cases on the production-equivalent local stack. P08.2 uses the same manifest and scorer and reports its fixture reruns separately. [P06 historical results](p06-report.md) · [Scoring methodology](p06-methodology.md) · [Original P08 baseline](p08-live-baseline.csv) · [P08.2 results](p08.2-report.md)
 
 P06.6 adds local regressions for compound exclusions, hosted configuration and shared quotas. The isolated fixture provider remains reproducible and uses no Groq quota. A separate integration test uses controlled provider responses through the real configured-provider seam to verify shared accounting and live-evaluator opt-in. The original 40 texts and scoring rules stay unchanged. [P06.6 phase evidence](p06.6-report.md)
 
@@ -86,7 +86,7 @@ Suggested record fields: run_id, scenario_id, git_commit, dataset_sha256, model,
 - Restart lifecycle across clock steps; race cancel vs transition; delivered immutable status.
 - Deployed MCP Inspector transcript with tool enumeration/auth and real order; two independent eval users. Browser desktop/mobile core journey.
 
-## 7. README result block (fill only after run)
+## 7. Historical P06 results
 | Metric | Measured result |
 |---|---|
 | Live sample cases attempted | 0 of 40 |
