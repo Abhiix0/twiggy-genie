@@ -492,7 +492,7 @@ def test_holdout_respects_lower_budget_and_spice_during_cart_edits(
         where=lambda d, _: (
             d.restaurant_id == first.restaurant_id
             and d.veg_type == "veg"
-            and d.spice_level < first.spice_level
+            and d.spice_level < 3
             and d.price_paise <= 60000
             and "peanut" not in d.allergens
         ),
@@ -516,7 +516,9 @@ def test_holdout_respects_lower_budget_and_spice_during_cart_edits(
         async with server(database_url, provider) as http:
             token = await mint(http, budget=1000)
             identity = await new_conversation(http, token)
-            found = await stream(http, token, identity, "Find a South Indian supper under ₹750")
+            found = await stream(
+                http, token, identity, "Find a spicy South Indian supper under ₹750"
+            )
             assert payload(found, "recommendations")["items"][0]["dish_id"] == first.id
             added = await stream(http, token, identity, f"Add {first.id} to my cart")
             assert payload(added, "cart_updated")["request_budget_paise"] == 75000

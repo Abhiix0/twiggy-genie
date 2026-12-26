@@ -436,10 +436,10 @@ class Runner:
         args = apply_tool_constraints(name, args, state.constraints)
         if name == "search_restaurants" and state.cuisine is not None:
             args["cuisine"] = state.cuisine
-        minimum = max(state.min_spice or 0, args.get("min_spice_level", 0))
-        maximum = min(
-            state.max_spice if state.max_spice is not None else 5, args.get("max_spice_level", 5)
-        )
+        min_spice = None if replacement and replacement.less_spicy else state.min_spice
+        max_spice = None if replacement and replacement.more_spicy else state.max_spice
+        minimum = max(min_spice or 0, args.get("min_spice_level", 0))
+        maximum = min(max_spice if max_spice is not None else 5, args.get("max_spice_level", 5))
         if replacement:
             old = replacement.line["dish"]
             if replacement.less_spicy:
