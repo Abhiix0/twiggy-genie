@@ -135,6 +135,10 @@ Render documents free-service spin-down after 15 minutes idle and a roughly one-
 
 ## Vercel Next.js frontend
 
+### P08.3 sign-in and backend readiness
+
+The browser checks its Supabase session, then attempts the authenticated profile read on the normal fast path. If the read fails with a transport or transient service error, the authenticated web proxy probes Render’s `/api/ready` with capped backoff for up to 72 seconds. The proxy checks the configured backend origin and the readiness response shape. The Vercel route declares `maxDuration=150`. Verify the project’s function duration setting supports that value. The browser retries the profile read once after readiness and preserves the signed-in session if startup times out. [Vercel function duration](https://vercel.com/docs/functions/configuring-functions/duration) · [Render cold starts](https://render.com/docs/free#spinning-down-on-idle)
+
 Set root directory `apps/web`, framework Next.js, Node major `24.x`, install command `npm ci --no-fund --no-audit`, and build command `npm run build`. Choose an environment allowed by Abhi. The app's authenticated Route Handler streams responses through the existing Node runtime and declares a maximum request duration of 150 seconds. Check the selected plan supports that duration. The production cookie flags use the explicit HTTPS web origin. Configure the exact same URL in Supabase Auth. [Vercel build settings](https://vercel.com/docs/builds/configure-a-build) · [Vercel function duration](https://vercel.com/docs/functions/configuring-functions/duration)
 
 ```dotenv
@@ -147,7 +151,28 @@ TWIGGY_PUBLIC_MCP_URL=https://BACKEND_HOST/mcp
 
 ## Hosted verification after approval
 
+### Groq Free activation for signed-in users
+
+Before applying these settings, verify the exact Render key’s organization, current request and token headroom, and project limits in Groq Console. Use allocations within the actual remaining allowance, accounting for traffic from any other keys. Keep evaluator model access disabled. [Groq limit definitions](https://console.groq.com/docs/rate-limits)
+
+```text
+GENIE_PROVIDER_MODE=groq
+GROQ_MODEL=openai/gpt-oss-20b
+GENIE_EVAL_LIVE_ENABLED=false
+GENIE_PROVIDER_CALLS_PER_MINUTE=5
+GENIE_PROVIDER_CALLS_PER_DAY=35
+GENIE_PROVIDER_TOKENS_PER_MINUTE=7000
+GENIE_PROVIDER_TOKENS_PER_DAY=85000
+GENIE_PROVIDER_CONCURRENCY=1
+GENIE_PROVIDER_SECONDS=12
+GENIE_TOOL_SECONDS=12
+GENIE_TURN_SECONDS=45
+SIM_SPEED_FACTOR=6
+```
+
+Set the backend-only `GROQ_API_KEY` in Render privately. The values above are ceilings. Production clamps higher quota values to these ceilings. PostgreSQL reservations include the preceding token bucket so starts on either side of a minute boundary share capacity. A missing key leaves the catalogue and provider-independent queries available. Sign in with a verified disposable account to validate one authorized provider turn after enabling it. Verify checkout and cancellation with a fresh order because stored simulator deadlines survive deployment.
+
 1. Run `curl --fail https://BACKEND_HOST/healthz` and `curl --fail https://BACKEND_HOST/api/ready`. Verify unauthenticated `/mcp` returns 401 and `/mcp/` returns 404. Check the public endpoint with an independent SDK client using a freshly issued evaluator token. Never print or save the bearer. [SDK workflow](p03-mcp.md)
 2. In a disposable browser account, verify signup callback, restored session, cookie flags, Profile, menu/cart, and checkout. Verify an incorrect Origin is rejected. Check after idle and after a controlled backend restart.
-3. Inspect SSE timing in a browser or independent client on the public origin. Verify heartbeats or turn events arrive incrementally, a cancellation ends the turn, and reconnect reflects authoritative state. With Groq disabled, ask Genie to show the cart, then attempt discovery and look for the explicit provider-disabled error. Use live cases only under a separate authorization.
+3. Inspect SSE timing in a browser or independent client on the public origin. Verify heartbeats or turn events arrive incrementally, a cancellation ends the turn, and reconnect reflects authoritative state. With Groq disabled, ask Genie to show the cart and to find biryani restaurants within the current food budget. Both requests should use authenticated tools and return grounded results or a catalogue no-match. A complex unsupported request should explain that the model is unavailable. Use live cases only under a separate authorization.
 4. Record the final commit, hosted CI URL, host URLs, runtime versions, and the independent test evidence. The local fixture results cannot establish hosted readiness or live provider quality.

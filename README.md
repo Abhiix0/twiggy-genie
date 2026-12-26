@@ -10,7 +10,7 @@ P06.6 adds deterministic compound allergen handling and PostgreSQL-backed evalua
 
 ## Production acceptance
 
-P08.1 verified public readiness, isolated evaluator issuance, authenticated MCP, simulated checkout and repeated provider-free Genie SSE. The fresh production checkout entered preparation after two seconds, and cancellation was rejected. Two replacement disposable signups await email confirmation after the original login returned `AUTH_FAILED`. Hosted Groq verification remains open. Abhi confirmed both production aliases were on `54a41103f715e5335a1778f1feb497221e5cde2f` during this verification. All four jobs passed for that revision. [P08.1 evidence](docs/p08.1-report.md) · [Public frontend](https://twiggy-genie-rho-ecru.vercel.app) · [Public backend](https://twiggy-genie-api-ua19.onrender.com) · [Verified GitHub Actions run 51655416160](https://github.com/Abhiix0/twiggy-genie/actions/runs/51655416160)
+The P08.3 production recheck verified public readiness, both official authenticated MCP client modes, cancellation before preparation, and the complete simulated delivery lifecycle on disposable evaluator accounts. Production ran `7e6bf30f6e0f3b95372ce2fd2faa4f5096f40f6b` on Render and Vercel, as confirmed in both dashboards. Hosted Groq activation requires verification of the Render key and current remaining Free allowance. Authenticated browser acceptance uses the disposable accounts after email confirmation. [P08.3 evidence](docs/p083-report.md) · [P08.1 history](docs/p08.1-report.md) · [Public frontend](https://twiggy-genie-rho-ecru.vercel.app) · [Public backend](https://twiggy-genie-api-ua19.onrender.com) · [Verified GitHub Actions run 51910309105](https://github.com/Abhiix0/twiggy-genie/actions/runs/51910309105)
 
 External evaluators mint a fresh bearer with `POST /api/eval/token` and send `Authorization: Bearer <token>` to the public backend's exact MCP endpoint. The official SDK discovered all eight mandatory tools and the four additional cart-editing tools in both supported protocol modes. [Public MCP](https://twiggy-genie-api-ua19.onrender.com/mcp) · [SDK smoke and client configuration](docs/p03-mcp.md)
 
@@ -36,6 +36,8 @@ uv run --locked python -m twiggy.eval_runner --mode fixture --output ../../.loca
 ```
 
 Use a fresh output directory for each run. P08.2 recorded 10 of 10 passes in the priority fixture rerun and 24 of 40 in the full fixture run, with zero observed violations or unauthorized orders. The unchanged competition manifest and scorer were used. Live P08.2 verification remains open. [P08.2 regression results and walkthrough](docs/p08.2-report.md)
+
+P08.3 reran the full unchanged suite deterministically. It recorded 24 passes (60%), nine safe-unavailable outcomes, seven task failures, zero provider errors, zero constraint violations, and zero unauthorized orders. The fixture averaged 2.375 MCP calls and 1.263 seconds per case. There was no live provider rerun. [P08.3 evaluation and walkthrough](docs/p083-report.md#evaluation)
 
 ## Run locally
 
@@ -73,7 +75,7 @@ The web process defaults to `http://127.0.0.1:8000` for the backend. To override
 1. Run `curl.exe --fail http://127.0.0.1:8000/healthz` and `curl.exe --fail http://127.0.0.1:8000/api/ready`. Look for `{"status":"ok"}` and `{"status":"ready"}`. Ready returns 503 until the database is reachable, Alembic head is applied, and the catalogue is seeded.
 2. Open the local web app at `http://127.0.0.1:3000`. Sign up, set a city and food preferences, then follow the [desktop and mobile acceptance walkthrough](docs/p05-web.md#desktop-and-mobile-acceptance).
 3. From the repo root, run `python scripts/audit_dataset.py`. Look for `csv_parity: true`, 120 restaurants, 3,000 dishes, 40 intents and both anomalies. With the supplied ZIP, add `--archive PATH_TO_ZIP` to verify SHA-256. Use `--source PATH_TO_EXTRACT` for a separately supplied extract. The script reads the source files and hashes the ZIP without extracting it.
-4. From `apps/server`, run `uv run --locked python -m twiggy.mcp_smoke`. It mints an evaluator token, discovers 12 tools, searches, and reads a menu at exact `/mcp`. Look for protocol `2025-11-25` and `"sse": true`. Add `--mode modern` for the newer JSON response path or follow the [interactive placement walkthrough](docs/p03-mcp.md).
+4. From `apps/server`, run `uv run --locked python -m twiggy.mcp_smoke`. It mints an evaluator token, discovers the typed tools, searches, and reads a menu at exact `/mcp`. Look for protocol `2025-11-25` and `"sse": true`. Add `--mode modern` for the newer JSON response path. To test production, pass `--url https://twiggy-genie-api-ua19.onrender.com/mcp`. [Interactive placement walkthrough](docs/p03-mcp.md)
 5. Follow the [P02 checkout walkthrough](docs/p02-api.md#abhis-walkthrough) in a disposable database. Check a stale preview, one successful order, a rejected placement retry, cancellation, and ownership isolation.
 6. Follow the [Genie walkthrough](docs/genie-api.md#abhis-walkthrough) for streamed recommendations, cart changes, explicit approval, order tracking, and the reproducible provider-fixture test.
 
