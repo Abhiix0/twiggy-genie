@@ -190,6 +190,17 @@ legend { padding-inline: 6px; font-weight: 700; }
 .kitchen-mascot > svg { position: absolute; color: var(--primary-strong); inset: 15% 0 auto auto; }
 .kitchen-mascot > svg:last-child { inset: auto auto 25% 0; }
 @keyframes genie-float { 50% { transform: translateY(-6px); } }
+.recent-orders { width: min(1050px, 100%); margin: 24px auto 0; }
+.recent-orders > header { flex-wrap: wrap; gap: 10px; }
+.recent-order { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 15px; }
+.recent-order h3, .recent-order p { margin: 0 0 5px; overflow-wrap: anywhere; }
+.recent-order-actions { display: grid; justify-items: end; gap: 8px; }
+.recent-order-actions .actions { justify-content: flex-end; }
+@media (max-width: 600px) {
+  .recent-order { grid-template-columns: auto minmax(0, 1fr); }
+  .recent-order-actions { grid-column: 1 / -1; justify-items: start; }
+  .recent-order-actions .actions { justify-content: flex-start; }
+}
 .onboarding-layout { grid-template-columns: minmax(0, 1.65fr) minmax(230px, 1fr); padding: clamp(13px, 3vw, 30px); border-radius: 29px;
   background: radial-gradient(ellipse at 100% 28%, #8655dd 0%, transparent 57%), linear-gradient(140deg, #592cb9, #6d3ac8); }
 .onboarding-art { padding: clamp(12px, 3vw, 28px) 4px; align-self: start; position: sticky; top: 24px; color: white; min-width: 0; }
@@ -247,6 +258,17 @@ pre, .address-code { display: block; padding: 12px; max-width: 100%; overflow: a
 .tool-trace ul { margin: 2px 0; }
 .tool-trace li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px; padding: 5px 0; border-top: 1px solid var(--border); }
 .chat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.recommendation-list { margin: 0; padding: 0; list-style: none; }
+.recommendation-list > li { position: relative; min-width: 0; }
+.recommendation-number { position: absolute; z-index: 1; top: 9px; left: 9px; display: grid; place-items: center; width: 29px; height: 29px; border-radius: 50%; background: var(--surface); color: var(--primary-strong); font-weight: 800; }
+.turn-status { margin: 0; padding-inline: 4px; }
+.genie-layout[data-keyboard="open"] .chat { min-height: 0; }
+.genie-layout[data-keyboard="open"] .chat-content { max-height: max(90px, calc(var(--genie-visible-height) - 260px)); }
+.genie-layout[data-keyboard="open"] .composer { position: sticky; bottom: 0; z-index: 4; }
+.restaurant-card, .dish-card, .recent-order, .turn, .pending-quote, .success-banner, .empty { animation: enter-content 180ms ease-out both; }
+.cuisine-grid button, .button, .timeline li { transition: background-color 160ms ease, box-shadow 160ms ease, transform 160ms ease; }
+.cuisine-grid button:active, .button:not(:disabled):active { transform: scale(.98); }
+@keyframes enter-content { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 .pending-quote { padding: 13px; }
 .composer { border: 1px solid var(--border); box-shadow: 0 4px 15px #21104311; }
 .composer textarea { resize: none; min-height: 34px; max-height: 94px; }
