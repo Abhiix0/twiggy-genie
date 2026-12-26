@@ -103,13 +103,29 @@ NON_INGREDIENT_NEGATIONS = {
     "show",
 }
 
+QUESTION_MARKS = "?？؟"
+
+
+def is_question(text: str) -> bool:
+    """Recognize uncertainty before stripping punctuation from a command."""
+    return any(mark in text for mark in QUESTION_MARKS) or bool(
+        re.search(
+            r"^\s*(?:(?:can|could|may|might|should|shall|would|will|do|did|does|"
+            r"am|are|is)\s+(?:i|we|you|it|this|that)\b|kya\b)",
+            text,
+            re.I,
+        )
+    )
+
 
 def number(text: str) -> str:
     return NUMBERS.get(text, text)
 
 
 def interpret(raw: str) -> LanguageTurn:
-    text = " ".join(raw.casefold().replace("’", "'").split())
+    text = " ".join(raw.casefold().replace("’", "'").split()).translate(
+        str.maketrans("？！。؟", "?!.?")
+    )
     # Common script spellings produced by hi-IN recognition. Unknown words remain intact.
     text = text.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
     for source, target in {

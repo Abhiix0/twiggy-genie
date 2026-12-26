@@ -14,7 +14,14 @@ from pydantic import BaseModel, SecretStr
 from twiggy.catalogue.recommendations import MealPeriod
 from twiggy.config import Settings
 from twiggy.errors import DomainError
-from twiggy.genie_language import MEAT, LanguageTurn, interpret, local_reply
+from twiggy.genie_language import (
+    MEAT,
+    QUESTION_MARKS,
+    LanguageTurn,
+    interpret,
+    is_question,
+    local_reply,
+)
 from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
     COMMERCE_FEEDBACK,
@@ -1094,7 +1101,7 @@ class Runner:
 
     async def dispatch(self, bridge: McpBridge, text: str, approval: Approval | None) -> None:
         state = self.turn.state
-        question_form = text.rstrip().endswith("?")
+        question_form = is_question(text)
         interpretation = LanguageTurn(text) if approval else interpret(text)
         self.hinglish = interpretation.hinglish
         text = interpretation.text
@@ -1126,7 +1133,27 @@ class Runner:
                 f"I checked the earlier request. The current order status is {order['status']}."
             )
             return
-        action = None if interpretation.clarify or interpretation.browse else text_approval(text)
+        if approval is None and question_form:
+            candidate = text.rstrip(" .!！。" + QUESTION_MARKS)
+            approval_question = text_approval(candidate) or re.search(
+                r"\b(?:approve|confirm|place)\b.*\b(?:order|quote|budget|high value)\b",
+                text,
+                re.I,
+            )
+            cancellation_question = re.search(
+                r"\b(?:cancel\b.*\border|order\b.*\bcancel)\b", text, re.I
+            )
+            if approval_question:
+                self.clarify("Use the displayed checkout action when you are ready to approve.")
+                return
+            if cancellation_question and not self.voice:
+                self.clarify("Would you like to cancel? Open that order and choose Cancel order.")
+                return
+        action = (
+            None
+            if question_form or interpretation.clarify or interpretation.browse
+            else text_approval(text)
+        )
         if approval:
             action = approval.action
         if action:

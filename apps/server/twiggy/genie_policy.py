@@ -4,6 +4,7 @@ from typing import Literal
 from uuid import UUID
 
 from twiggy.errors import DomainError
+from twiggy.genie_language import is_question
 from twiggy.genie_mcp import EDITS
 from twiggy.genie_provider import Payload
 from twiggy.genie_state import Action, ConversationState
@@ -224,7 +225,7 @@ def normalize(value: str) -> str:
 
 
 def text_approval(text: str) -> Action | None:
-    return APPROVALS.get(normalize(text))
+    return None if is_question(text) else APPROVALS.get(normalize(text))
 
 
 def read_allergen_exclusions(
