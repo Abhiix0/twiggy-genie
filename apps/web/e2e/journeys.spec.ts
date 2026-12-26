@@ -35,11 +35,11 @@ test("catalogue filters intersect and survive refresh, pagination and menu navig
   await page.getByRole("button", { name: "North Indian", exact: true }).click();
   expect(new URL((await upcoming).url()).searchParams.get("offset")).toBe("0");
   await page.getByRole("button", { name: "Filters", exact: true }).click();
-  await page.getByLabel("Diet", { exact: true }).selectOption("veg");
+  await page.getByRole("combobox", { name: "Diet", exact: true }).selectOption("veg");
   await page.getByLabel("Maximum dish price (₹)").fill("500");
   await page.getByLabel("Minimum dish rating").fill("3");
   await page.getByLabel("Maximum ETA (min)").fill("90");
-  await page.getByLabel("Spice", { exact: true }).selectOption("medium");
+  await page.getByRole("combobox", { name: "Spice", exact: true }).selectOption("medium");
   const matched = catalogue("North Indian");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   const combined = await matched;
