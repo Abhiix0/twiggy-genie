@@ -13,7 +13,8 @@ from twiggy.basket import load_basket
 from twiggy.catalogue.discovery import Matches, collect_matches, validate_city
 from twiggy.models import Dish, Restaurant
 from twiggy.order_clock import Clock
-from twiggy.order_models import Order, OrderItem, OrderStatus
+from twiggy.order_lifecycle import delivered_by
+from twiggy.order_models import Order, OrderItem
 from twiggy.schemas import ActiveConstraints, CatalogueFilters, DishView, Quantity, Rupees
 from twiggy.values import PAISE_PER_RUPEE
 
@@ -79,10 +80,10 @@ def meal_period(now: datetime) -> MealPeriod:
     return MealPeriod.LATE_NIGHT
 
 
-def delivered_preferences(session: Session, user_id: UUID) -> Counter[str]:
+def delivered_preferences(session: Session, user_id: UUID, now: datetime) -> Counter[str]:
     recent = (
         select(Order.id)
-        .where(Order.user_id == user_id, Order.status == OrderStatus.DELIVERED)
+        .where(Order.user_id == user_id, delivered_by(now))
         .order_by(Order.placed_at.desc(), Order.id.desc())
         .limit(24)
     )
@@ -92,7 +93,8 @@ def delivered_preferences(session: Session, user_id: UUID) -> Counter[str]:
 def recommend(session: Session, user_id: UUID, filters: PickFilters, *, clock: Clock) -> MealPicks:
     basket = load_basket(session, user_id, write=False)
     validate_city(basket.profile, filters)
-    period = filters.period or meal_period(clock(session))
+    now = clock(session)
+    period = filters.period or meal_period(now)
     active = ActiveConstraints.model_validate(basket.cart.active_constraints)
     cap = (
         min(
@@ -123,7 +125,7 @@ def recommend(session: Session, user_id: UUID, filters: PickFilters, *, clock: C
         ((restaurant, dish) for restaurant, dish in candidates),
         groups,
     )
-    frequency = delivered_preferences(session, user_id)
+    frequency = delivered_preferences(session, user_id, now)
     preferred = frequency.most_common(2)
     usual = (
         preferred[0][0]
