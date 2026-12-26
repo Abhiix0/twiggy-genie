@@ -67,7 +67,7 @@ function Workspace() {
   const [selected, setSelected] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [overlay, setOverlay] = useState<Draft | null>(null);
-  const [liveCards, setLiveCards] = useState<Rec[] | null>(null);
+  const [liveCards, setLiveCards] = useState<{ items: Rec[]; portions?: number } | null>(null);
   const [liveStatus, setLiveStatus] = useState<Order | null>(null);
   const [liveQuote, setLiveQuote] = useState<PendingQuote | null>(null);
   const [input, setInput] = useState("");
@@ -231,7 +231,7 @@ function Workspace() {
               { ...step, duration_ms: event.payload.duration_ms, outcome: event.payload.ok ? "ok" : event.payload.safe_summary } : step) } : value);
             break;
           case "recommendations":
-            setLiveCards(event.payload.items);
+            setLiveCards(event.payload);
             break;
           case "cart_updated": session.acceptCart(event.payload); break;
           case "confirmation_required": setLiveQuote(event.payload); break;
@@ -275,8 +275,8 @@ function Workspace() {
   };
   const turns = history?.conversation.id === selected
     ? history.turns.filter((turn) => turn.id !== overlay?.turnId) : [];
-  const cards = liveCards ?? history?.recommendations ?? [];
-  const portions = history?.recommendation_portions ?? 1;
+  const cards = liveCards?.items ?? history?.recommendations ?? [];
+  const portions = liveCards?.portions ?? history?.recommendation_portions ?? 1;
   return <div className="genie-layout" ref={layout}>
     <section className="panel chat">
       <header className="chat-heading"><GenieArt size={120} /><div><h1>Your wish, <em>my dish.</em></h1><p>Tell Genie what you’re craving.</p></div></header>
@@ -308,7 +308,7 @@ function Workspace() {
         {cards.length > 0 && <section className="stack compact-stack"><h2>From the catalogue</h2>
           {portions > 1 && <p className="help">Options for {portions} portions. Card prices are per portion.</p>}
           <ol className="card-grid chat-cards recommendation-list">
-            {cards.map((dish, index) => <li key={dish.dish_id}><span className="recommendation-number" aria-label={`Recommendation ${index + 1}`}>{index + 1}</span>
+            {cards.map((dish, index) => <li key={dish.dish_id} data-dish-id={dish.dish_id}><span className="recommendation-number" aria-label={`Recommendation ${index + 1}`}>{index + 1}</span>
               <DishCard dish={dish} restaurant={dish.restaurant_name} constraints={history?.conversation.constraints} disabled={busy || !history} quantity={portions} /></li>)}
           </ol><p className="help">Illustrative food imagery. Check listed allergens before ordering.</p>
           {!busy && cards.length > 1 && <button className="text-button" onClick={() => setInput("Add the second one")}>Add the second one</button>}</section>}

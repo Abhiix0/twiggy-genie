@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from twiggy.errors import DomainError
 from twiggy.genie_models import Conversation, Message, ToolRun, Turn
 from twiggy.identity import token_hash
-from twiggy.models import Profile, User
+from twiggy.models import Cart, Profile, User
 from twiggy.order_models import CheckoutConfirmation, Order
 from twiggy.order_schemas import Quote
 from twiggy.schemas import CartConstraints, Input
@@ -58,6 +58,8 @@ class ConversationState(BaseModel):
     order_uncertain: UUID | None = None
     recommendations: list[dict[str, object]] = Field(default_factory=list)
     recommendation_portions: int = 1
+    recommendation_profile_version: int | None = None
+    recommendation_cart_version: int | None = None
     selected_dish_id: str | None = None
     cuisine: Cuisine | None = None
     min_spice: int | None = None
@@ -125,6 +127,7 @@ class ActiveTurn:
     history: list[tuple[str, str]]
     delivery_city: str | None
     profile_allergens: frozenset[Allergen] = frozenset()
+    profile_version: int | None = None
 
 
 def state_for(row: Conversation) -> ConversationState:
@@ -210,6 +213,17 @@ class Store:
                     )
                 )
             state = state_for(conversation)
+            if state.recommendations:
+                versions = session.execute(
+                    select(Profile.version, Cart.version)
+                    .join(Cart, Cart.user_id == Profile.user_id)
+                    .where(Profile.user_id == owner)
+                ).one_or_none()
+                if versions != (
+                    state.recommendation_profile_version,
+                    state.recommendation_cart_version,
+                ):
+                    state.recommendations = []
             return History(
                 conversation=public_view(conversation),
                 recommendations=state.recommendations,
@@ -295,6 +309,7 @@ class Store:
                 frozenset(Allergen(label) for label in profile.allergens)
                 if profile
                 else frozenset(),
+                profile.version if profile else None,
             )
 
     @staticmethod

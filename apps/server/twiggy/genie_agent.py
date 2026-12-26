@@ -250,6 +250,19 @@ class Runner:
     async def checkpoint(self) -> None:
         await self.write(self.store.checkpoint, self.turn)
 
+    async def publish_recommendations(
+        self, items: list[Payload], *, portions: int = 1, alternatives: bool = False
+    ) -> None:
+        state = self.turn.state
+        state.recommendations = items
+        state.recommendation_portions = portions
+        state.recommendation_profile_version = self.turn.profile_version
+        state.recommendation_cart_version = self.cart["version"]
+        await self.checkpoint()
+        self.emit(
+            "recommendations", {"items": items, "portions": portions, "alternatives": alternatives}
+        )
+
     async def tool(self, bridge: McpBridge, name: str, args: Payload) -> Payload:
         if self.metrics.tool_calls >= self.settings.genie_tool_calls:
             raise DomainError(409, "TOOL_LIMIT", "This turn reached its commerce call limit.")
@@ -265,6 +278,8 @@ class Runner:
             if name in EDITS:
                 self.turn.state.cart_uncertain = False
                 self.cart = data
+                if self.turn.state.recommendations:
+                    self.turn.state.recommendation_cart_version = data["version"]
                 await self.checkpoint()
                 self.emit("cart_updated", data)
             return data
@@ -423,6 +438,8 @@ class Runner:
         self.turn.state.last_order_id = UUID(order["order_id"])
         self.turn.state.pending = None
         self.turn.state.approval_outcome = "completed"
+        self.turn.state.recommendations = []
+        self.turn.state.selected_dish_id = None
         await self.checkpoint()
         self.emit("order_placed", private_order_projection(order))
         self.say(f"Your simulated order was placed. Current status is {order['status']}.")
@@ -493,8 +510,6 @@ class Runner:
         matches = recommendations("search_restaurants", result)
         if request.query:
             matches = [dish for dish in matches if request.query in normalize(dish["name"])]
-        state.recommendations = matches
-        state.recommendation_portions = portions
         state.clarification = None
         if request.quantity and matches:
             chosen = (
@@ -502,12 +517,11 @@ class Runner:
                 if request.light
                 else matches[0]
             )
-            self.emit("recommendations", {"items": [chosen], "alternatives": False})
+            await self.publish_recommendations([chosen], portions=portions)
             await self.prepare_order(bridge, chosen["dish_id"], request.quantity)
             return
-        self.emit(
-            "recommendations",
-            {"items": matches, "alternatives": request.alternative and bool(matches)},
+        await self.publish_recommendations(
+            matches, portions=portions, alternatives=bool(request.alternative and matches)
         )
         if request.alternative:
             self.say(
@@ -582,9 +596,7 @@ class Runner:
             )
         data = await self.tool(bridge, "get_menu", filters)
         matches = recommendations("get_menu", data)
-        state.recommendations = matches
-        state.recommendation_portions = portions
-        self.emit("recommendations", {"items": matches})
+        await self.publish_recommendations(matches, portions=portions)
         self.say(
             "These lower-priced dishes match your filters at the same restaurant."
             if matches
@@ -624,9 +636,7 @@ class Runner:
             if error.code != "NOT_FOUND":
                 raise
             matches = []
-        self.turn.state.recommendations = matches
-        self.turn.state.recommendation_portions = 1
-        self.emit("recommendations", {"items": matches})
+        await self.publish_recommendations(matches)
         if not matches:
             self.say(
                 "I couldn’t find eligible dishes from your recent restaurant in this delivery city."
@@ -917,16 +927,9 @@ class Runner:
                             feedback = COMMERCE_FEEDBACK["RESTAURANT_CLOSED"]
                         matches = recommendations(name, result)
                         missed_query |= bool(args.get("query") and not matches)
-                        if matches or not self.final_dishes:
-                            self.final_dishes = matches
-                            self.turn.state.recommendations = matches
-                            self.turn.state.recommendation_portions = 1
-                        self.emit(
-                            "recommendations",
-                            {
-                                "items": matches,
-                                "alternatives": missed_query and bool(matches),
-                            },
+                        self.final_dishes = matches
+                        await self.publish_recommendations(
+                            matches, alternatives=bool(missed_query and matches)
                         )
                         data = {"items": [model_dish(dish) for dish in matches[:3]]}
                     else:
@@ -968,6 +971,13 @@ class Runner:
     async def dispatch(self, bridge: McpBridge, text: str, approval: Approval | None) -> None:
         state = self.turn.state
         self.cart = await self.tool(bridge, "view_cart", {})
+        if state.recommendations and (
+            state.recommendation_cart_version != self.cart["version"]
+            or state.recommendation_profile_version != self.turn.profile_version
+        ):
+            state.recommendations = []
+            state.selected_dish_id = None
+            await self.checkpoint()
         pending = state.pending
         if pending and pending.display.stage in {"placing", "uncertain"}:
             await self.recover_order(bridge, pending)

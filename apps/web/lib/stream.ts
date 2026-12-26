@@ -5,7 +5,7 @@ type Payloads = {
   text_delta: { delta: string };
   tool_started: { call_id: number; name: string };
   tool_completed: { call_id: number; name: string; duration_ms: number; safe_summary: string; ok: boolean };
-  recommendations: { items: Recommendation[]; alternatives?: boolean };
+  recommendations: { items: Recommendation[]; alternatives?: boolean; portions?: number };
   cart_updated: Cart;
   confirmation_required: Pending;
   order_placed: Order;
@@ -37,7 +37,8 @@ const validators: Record<keyof Payloads, (v: Frame) => boolean> = {
   text_delta: (v) => values(v, ["delta"]),
   tool_started: (v) => values(v, ["name"]) && numeric(v, ["call_id"]),
   tool_completed: (v) => values(v, ["name", "safe_summary"]) && numeric(v, ["call_id", "duration_ms"]) && typeof v.ok === "boolean",
-  recommendations: (v) => array(v.items, (i) => dish(i) && record(i) && typeof i.restaurant_name === "string"),
+  recommendations: (v) => array(v.items, (i) => dish(i) && record(i) && typeof i.restaurant_name === "string") &&
+    (v.portions === undefined || (typeof v.portions === "number" && Number.isInteger(v.portions) && v.portions >= 1 && v.portions <= 50)),
   cart_updated: (v) => values(v, ["cart_id"]) && numeric(v, ["version", "total_paise", "default_budget_paise", "budget_remaining_paise"]) &&
     (v.eta_minutes === null || number(v.eta_minutes)) && array(v.checks, check) &&
     array(v.items, (i) => record(i) && dish(i.dish) && numeric(i, ["quantity", "line_total_paise"])),

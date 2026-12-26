@@ -286,6 +286,24 @@ test("separate manual budget and high-value acknowledgments", async ({ page }) =
   expect((await (await page.request.get("/api/commerce/orders")).json()).total_count).toBe(1);
 });
 
+test("a restored Genie ordinal selects the exact displayed catalogue item", async ({ page }) => {
+  await onboard(page, { city: "Hyderabad" });
+  await page.goto("/genie");
+  await send(page, "Show me biryani restaurants under ₹900");
+  const cards = page.locator(".recommendation-list > li");
+  await expect(cards.nth(1)).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Response complete" })).toBeVisible();
+  const second = await cards.nth(1).getAttribute("data-dish-id");
+  expect(second).toMatch(/^D\d{4}$/);
+  await page.reload();
+  await expect(cards.nth(1)).toHaveAttribute("data-dish-id", second!);
+  await send(page, "Add the second one");
+  await expect(page.getByText("I added the selected recommendation to your cart.")).toBeVisible();
+  const basket = await (await page.request.get("/api/commerce/cart")).json();
+  expect(basket.items.map((line: { dish: { dish_id: string } }) => line.dish.dish_id)).toEqual([second]);
+  expect((await (await page.request.get("/api/commerce/orders")).json()).total_count).toBe(0);
+});
+
 test("Genie streams real tools, edits the cart, approves once and restores history", async ({ page, browser }) => {
   await onboard(page);
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Genie" }).click();
