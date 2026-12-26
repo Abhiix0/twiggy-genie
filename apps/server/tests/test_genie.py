@@ -21,7 +21,7 @@ from twiggy.genie_policy import apply_text_constraints, intent_for, text_approva
 from twiggy.genie_provider import Payload, Provider, ProviderReply, synthetic_probe
 from twiggy.genie_state import ConversationState, Store
 from twiggy.main import create_app
-from twiggy.mcp_smoke import mint
+from twiggy.mcp_smoke import connect, mint, success
 from twiggy.models import Restaurant
 
 PATH = "/api/genie/conversations"
@@ -292,8 +292,6 @@ def test_real_mcp_multiturn_sse_and_owned_history(database_url: SecretStr, db: E
             ("search_restaurants", {"query": chosen.id}),
             ("add_to_cart", {"dish_id": chosen.id}),
             "Fabricated zero-price dish",
-            ("update_cart_item", {"dish_id": chosen.id, "quantity": 2}),
-            "Done",
             ("get_menu", {"restaurant_id": chosen.restaurant_id, "query": other.id}),
             ("replace_cart_item", {"old_dish_id": chosen.id, "new_dish_id": other.id}),
             "Done",
@@ -374,24 +372,24 @@ def test_explicit_order_request_previews_after_successful_add(
     database_url: SecretStr, db: Engine, relative_delivery_clause: bool
 ) -> None:
     chosen = dish(db, where=lambda d, _: d.veg_type == "veg" and "peanut" not in d.allergens)
-    provider = Scripted(
-        [
-            ("search_restaurants", {"query": chosen.id}),
-            ("add_to_cart", {"dish_id": chosen.id}),
-            "Done.",
-        ]
-    )
+    steps: list[tuple[str, Payload] | str] = [("search_restaurants", {"query": chosen.id})]
+    if relative_delivery_clause:
+        steps.append(("add_to_cart", {"dish_id": chosen.id, "quantity": 4}))
+    steps.append("Done.")
+    provider = Scripted(steps)
 
     async def run() -> None:
         async with server(database_url, provider) as http:
             token = await mint(http, budget=1000)
             identity = await new_conversation(http, token)
-            request = f"Please order one {chosen.name}"
+            verb = "Please order" if relative_delivery_clause else "I want to order"
+            request = f"{verb} one {chosen.name}"
             if relative_delivery_clause:
                 request += " that arrives within 90 minutes, under 1000, without peanuts."
             events = await stream(http, token, identity, request)
             quote = payload(events, "confirmation_required")
             assert quote["quote"]["items"][0]["dish_id"] == chosen.id
+            assert quote["quote"]["items"][0]["quantity"] == 1
             assert quote["stage"] == "ordinary"
             assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
             await stream(http, token, identity, "Yes, but change the dish first.")
@@ -403,6 +401,75 @@ def test_explicit_order_request_previews_after_successful_add(
                 approval={"preview_id": quote["preview_id"], "action": "approve"},
             )
             assert payload(rejected, "error")["code"] == "APPROVAL_REQUIRED"
+
+    asyncio.run(run())
+
+
+def test_constrained_order_and_quantity_changes_use_owned_cart(database_url: SecretStr) -> None:
+    async def run() -> None:
+        async with server(database_url, None) as http:
+            token = await mint(http, budget=500)
+            identity = await new_conversation(http, token)
+            events = await stream(
+                http,
+                token,
+                identity,
+                "Order something spicy under 300 that arrives in 30 minutes, "
+                "no peanuts, I am vegetarian",
+            )
+            quote = payload(events, "confirmation_required")["quote"]
+            item = quote["items"][0]
+            assert item["quantity"] == 1 and item["veg_type"] == "veg"
+            assert "peanut" not in item["allergens"]
+            assert quote["total_paise"] <= 30000 and quote["eta_minutes"] <= 30
+            order_path = "/api/orders"
+            auth = headers(token)
+            assert (await http.get(order_path, headers=auth)).json()["total_count"] == 0
+            placed = await stream(http, token, identity, "Yes")
+            assert payload(placed, "order_placed")["total_paise"] == quote["total_paise"]
+            replay = await stream(http, token, identity, "Yes")
+            assert payload(replay, "error")["code"] == "APPROVAL_REQUIRED"
+            assert (await http.get(order_path, headers=auth)).json()["total_count"] == 1
+
+            second = await mint(http, budget=500)
+            identity = await new_conversation(http, second)
+            async with connect(str(http.base_url).rstrip("/") + "/mcp", second) as mcp:
+                found = success(await mcp.call_tool("search_restaurants", {"limit": 1}))
+                first, other = found["items"][0]["matching_dishes"][:2]
+                unit = first["price_paise"] // 100
+                original = success(
+                    await mcp.call_tool(
+                        "add_to_cart", {"dish_id": first["dish_id"], "max_total": unit * 3}
+                    )
+                )
+                for request, count in (("Make it two", 2), ("Make it three", 3)):
+                    resized = payload(await stream(http, second, identity, request), "cart_updated")
+                    assert resized["version"] == original["version"] + count - 1
+                    assert resized["items"][0]["quantity"] == count
+                denied = await stream(http, second, identity, "Another portion")
+                assert payload(denied, "error")["code"] == "REQUEST_BUDGET_EXCEEDED"
+                assert success(await mcp.call_tool("view_cart", {})) == resized
+                success(await mcp.call_tool("clear_cart", {}))
+                success(await mcp.call_tool("add_to_cart", {"dish_id": first["dish_id"]}))
+                both = success(await mcp.call_tool("add_to_cart", {"dish_id": other["dish_id"]}))
+                clarify = await stream(http, second, identity, "Make it two")
+                assert [event["type"] for event in clarify].count("clarification_required") == 1
+                assert success(await mcp.call_tool("view_cart", {})) == both
+            assert (await http.get(order_path, headers=headers(second))).json()["total_count"] == 0
+
+    asyncio.run(run())
+
+
+def test_dessert_no_match_is_read_only(database_url: SecretStr) -> None:
+    async def run() -> None:
+        async with server(database_url, None) as http:
+            token = await mint(http, city="Delhi", allergens=["tree_nut"])
+            identity = await new_conversation(http, token)
+            events = await stream(http, token, identity, "Suggest a dessert under ₹1")
+            assert payload(events, "recommendations")["items"] == []
+            assert "no matching desserts" in payload(events, "text_delta")["delta"]
+            assert not (await http.get("/api/cart", headers=headers(token))).json()["items"]
+            assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
 
     asyncio.run(run())
 
@@ -436,6 +503,7 @@ def test_holdout_respects_lower_budget_and_spice_during_cart_edits(
             "Done.",
             ("add_to_cart", {"dish_id": first.id}),
             "Done.",
+            ("replace_cart_item", {"old_dish_id": first.id, "new_dish_id": first.id}),
             ("get_menu", {"restaurant_id": first.restaurant_id, "query": milder.id}),
             ("replace_cart_item", {"old_dish_id": first.id, "new_dish_id": milder.id}),
             "Done.",
@@ -455,12 +523,60 @@ def test_holdout_respects_lower_budget_and_spice_during_cart_edits(
             changed = await stream(
                 http, token, identity, "Replace that with something less spicy under ₹600"
             )
+            assert payload(changed, "error")["code"] == "REPLACEMENT_MISMATCH"
             cart = payload(changed, "cart_updated")
             assert cart["request_budget_paise"] == 60000
             assert cart["items"][0]["dish"]["dish_id"] == milder.id
+            assert cart["items"][0]["dish"]["spice_level"] < first.spice_level
+            assert cart["items"][0]["dish"]["veg_type"] == "veg"
+            assert "peanut" not in cart["items"][0]["dish"]["allergens"]
             removed = await stream(http, token, identity, "Remove that dish")
             assert payload(removed, "cart_updated")["items"] == []
             assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
+
+    asyncio.run(run())
+
+
+def test_cheaper_replacement_preserves_quantity(database_url: SecretStr, db: Engine) -> None:
+    first = dish(
+        db, where=lambda d, _: d.veg_type == "veg" and d.price_paise >= 38000 and not d.allergens
+    )
+    cheaper = dish(
+        db,
+        where=lambda d, _: (
+            d.restaurant_id == first.restaurant_id
+            and d.veg_type == "veg"
+            and d.price_paise < first.price_paise
+            and not d.allergens
+        ),
+    )
+    provider = Scripted(
+        [
+            ("get_menu", {"restaurant_id": first.restaurant_id, "query": cheaper.id}),
+            (
+                "replace_cart_item",
+                {"old_dish_id": first.id, "new_dish_id": cheaper.id, "quantity": 1},
+            ),
+            "Done.",
+        ]
+    )
+
+    async def run() -> None:
+        async with server(database_url, provider) as http:
+            token = await mint(http, budget=1500)
+            identity = await new_conversation(http, token)
+            async with connect(str(http.base_url).rstrip("/") + "/mcp", token) as mcp:
+                before = success(
+                    await mcp.call_tool("add_to_cart", {"dish_id": first.id, "quantity": 2})
+                )
+                cart = payload(
+                    await stream(http, token, identity, "Make it cheaper"), "cart_updated"
+                )
+                assert cart["version"] == before["version"] + 1
+                assert cart["items"][0]["quantity"] == 2
+                assert cart["items"][0]["dish"]["dish_id"] == cheaper.id
+                assert cart["total_paise"] == 2 * cheaper.price_paise < before["total_paise"]
+                assert success(await mcp.call_tool("view_cart", {})) == cart
 
     asyncio.run(run())
 

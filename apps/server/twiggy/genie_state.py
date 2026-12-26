@@ -15,7 +15,7 @@ from twiggy.models import Profile, User
 from twiggy.order_models import CheckoutConfirmation, Order
 from twiggy.order_schemas import Quote
 from twiggy.schemas import CartConstraints, Input
-from twiggy.values import Cuisine
+from twiggy.values import Allergen, Cuisine
 
 type Stage = Literal["ordinary", "budget", "high_value", "placing", "uncertain"]
 type Action = Literal["approve", "approve_budget", "approve_high_value", "reject"]
@@ -118,6 +118,7 @@ class ActiveTurn:
     state: ConversationState
     history: list[tuple[str, str]]
     delivery_city: str | None
+    profile_allergens: frozenset[Allergen] = frozenset()
 
 
 def state_for(row: Conversation) -> ConversationState:
@@ -274,13 +275,17 @@ class Store:
             session.add(turn)
             session.flush()
             session.add(Message(turn_id=turn.id, role="user", content=content))
+            profile = session.get(Profile, owner)
             return ActiveTurn(
                 turn.id,
                 identity,
                 owner,
                 state_for(conversation),
                 [(role, text) for role, text in reversed(previous)],
-                session.scalar(select(Profile.city).where(Profile.user_id == owner)),
+                profile.city if profile else None,
+                frozenset(Allergen(label) for label in profile.allergens)
+                if profile
+                else frozenset(),
             )
 
     @staticmethod

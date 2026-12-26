@@ -16,16 +16,23 @@ from twiggy.errors import DomainError
 from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
     COMMERCE_FEEDBACK,
+    NAMED_ORDER,
+    SWAP_TARGET,
     SYSTEM,
     TOOL_RECOVERY,
+    CatalogueRequest,
     allergen_feedback,
     apply_text_constraints,
     apply_tool_constraints,
+    catalogue_request,
     check_quote,
     grounded_clarification,
     intent_for,
     mentioned_order,
+    normalize,
     outside_delivery_city,
+    portion_count,
+    quantity_edit,
     text_approval,
 )
 from twiggy.genie_provider import Payload, Provider, ProviderReply
@@ -41,6 +48,7 @@ from twiggy.genie_state import (
 )
 from twiggy.order_schemas import Preview
 from twiggy.quotas import LimitedProvider
+from twiggy.values import MAX_LINE_QUANTITY, PAISE_PER_RUPEE, Allergen
 
 logger = logging.getLogger(__name__)
 type EventName = Literal[
@@ -151,6 +159,26 @@ def recommendations(name: str, data: Payload) -> list[Payload]:
         for dish in dishes
         if dish["available"]
     ]
+
+
+@dataclass(frozen=True)
+class Replacement:
+    line: Payload
+    cheaper: bool
+    less_spicy: bool
+    more_spicy: bool
+
+    def verify(self, candidate: Payload | None) -> None:
+        old = self.line["dish"]
+        if (
+            candidate is None
+            or (self.cheaper and candidate["price_paise"] >= old["price_paise"])
+            or (self.less_spicy and candidate["spice_level"] >= old["spice_level"])
+            or (self.more_spicy and candidate["spice_level"] <= old["spice_level"])
+        ):
+            raise DomainError(
+                409, "REPLACEMENT_MISMATCH", COMMERCE_FEEDBACK["REPLACEMENT_MISMATCH"]
+            )
 
 
 def private_order_projection(order: Payload) -> Payload:
@@ -401,6 +429,103 @@ class Runner:
                 "I could not verify the earlier placement yet. Check history before trying again."
             )
 
+    def catalogue_arguments(
+        self, name: str, args: Payload, replacement: Replacement | None = None
+    ) -> Payload:
+        state = self.turn.state
+        args = apply_tool_constraints(name, args, state.constraints)
+        if name == "search_restaurants" and state.cuisine is not None:
+            args["cuisine"] = state.cuisine
+        minimum = max(state.min_spice or 0, args.get("min_spice_level", 0))
+        maximum = min(
+            state.max_spice if state.max_spice is not None else 5, args.get("max_spice_level", 5)
+        )
+        if replacement:
+            old = replacement.line["dish"]
+            if replacement.less_spicy:
+                maximum = min(maximum, old["spice_level"] - 1)
+            if replacement.more_spicy:
+                minimum = max(minimum, old["spice_level"] + 1)
+            if replacement.cheaper:
+                price = (old["price_paise"] - 1) // PAISE_PER_RUPEE
+                args["max_price"] = min(args.get("max_price", price), price)
+        if minimum > maximum:
+            raise DomainError(
+                409, "REPLACEMENT_MISMATCH", "No listed spice level fits those limits."
+            )
+        return {**args, "min_spice_level": minimum, "max_spice_level": maximum}
+
+    async def catalogue_turn(self, bridge: McpBridge, request: CatalogueRequest) -> None:
+        state = self.turn.state
+        if request.quantity is not None and not 1 <= request.quantity <= MAX_LINE_QUANTITY:
+            self.clarify(f"How many portions would you like, from 1 to {MAX_LINE_QUANTITY}?")
+            return
+        if request.quantity is not None and self.cart["items"]:
+            self.clarify("Which dish should I add to your existing cart?")
+            return
+        args: Payload = {}
+        if request.query:
+            args["query"] = request.query
+        if request.light:
+            args["max_spice_level"] = 2
+        args = self.catalogue_arguments("search_restaurants", args)
+        if request.cuisine:
+            args["cuisine"] = request.cuisine
+        cap = state.constraints.max_total
+        if request.quantity and cap is not None:
+            args["max_price"] = cap // request.quantity
+        result = await self.tool(bridge, "search_restaurants", args)
+        matches = recommendations("search_restaurants", result)
+        if request.query:
+            matches = [dish for dish in matches if request.query in normalize(dish["name"])]
+        state.recommendations = matches
+        state.clarification = None
+        if request.quantity and matches:
+            chosen = (
+                min(matches, key=lambda dish: (dish["spice_level"], dish["price_paise"]))
+                if request.light
+                else matches[0]
+            )
+            self.emit("recommendations", {"items": [chosen], "alternatives": False})
+            await self.prepare_order(bridge, chosen["dish_id"], request.quantity)
+            return
+        self.emit(
+            "recommendations",
+            {"items": matches, "alternatives": request.alternative and bool(matches)},
+        )
+        if request.alternative:
+            self.say(
+                "The requested curry conflicts with your shellfish exclusion. "
+                + (
+                    "These are other curries that pass your listed filters."
+                    if matches
+                    else "I found no matching curry alternative."
+                )
+            )
+        elif matches:
+            self.say("These dishes match your filters. Check the listed allergens and ETA.")
+        else:
+            subject = "desserts" if request.cuisine else "dishes"
+            self.say(
+                f"I found no matching {subject} in your delivery city within your constraints."
+            )
+
+    async def prepare_order(self, bridge: McpBridge, dish_id: str, quantity: int) -> None:
+        await self.tool(
+            bridge,
+            "add_to_cart",
+            apply_tool_constraints(
+                "add_to_cart",
+                {
+                    "dish_id": dish_id,
+                    "quantity": quantity,
+                    "expected_version": self.cart["version"],
+                },
+                self.turn.state.constraints,
+            ),
+        )
+        await self.preview(bridge)
+
     async def plan(
         self,
         bridge: McpBridge,
@@ -409,6 +534,7 @@ class Runner:
         reference: str | None,
         *,
         preview_after_add: bool,
+        replacement: Replacement | None,
     ) -> None:
         provider = self.provider
         if self.live_blocked:
@@ -460,6 +586,11 @@ class Runner:
         read = False
         missed_query = False
         seen: set[str] = set()
+        named = NAMED_ORDER.fullmatch(normalize(text)) if preview_after_add else None
+        ordered_units = portion_count(named["units"]) if named and named["units"] else None
+        if ordered_units is not None and not 1 <= ordered_units <= MAX_LINE_QUANTITY:
+            self.clarify(f"How many portions would you like, from 1 to {MAX_LINE_QUANTITY}?")
+            return
         for _ in range(self.settings.genie_provider_requests):
             if (
                 len(json.dumps({"messages": messages, "tools": definitions}))
@@ -480,12 +611,31 @@ class Runner:
                 ) from None
             self.metrics.usage(reply)
             calls = reply.message.tool_calls or []
-            if any(
-                redact(call.id) != call.id or redact(call.function.name) != call.function.name
-                for call in calls
+            call_ids = {call.id for call in calls}
+            if (
+                len(call_ids) != len(calls)
+                or seen & call_ids
+                or any(
+                    redact(call.id) != call.id or redact(call.function.name) != call.function.name
+                    for call in calls
+                )
             ):
                 raise DomainError(422, "INVALID_TOOL_ARGUMENTS", "Tool metadata was invalid.")
+            seen.update(call_ids)
             if not calls:
+                if named and not changed and not self.cart["items"] and not missed_query:
+                    selected = next(
+                        (
+                            dish
+                            for dish in self.final_dishes
+                            if named["dish"]
+                            in {normalize(dish["name"]), dish["dish_id"].casefold()}
+                        ),
+                        None,
+                    )
+                    if selected is not None:
+                        await self.prepare_order(bridge, selected["dish_id"], ordered_units or 1)
+                        return
                 if changed:
                     self.say(
                         {
@@ -546,11 +696,10 @@ class Runner:
             for call in calls:
                 name = call.function.name
                 try:
-                    if name not in allowed or name == "place_order" or call.id in seen:
+                    if name not in allowed or name == "place_order":
                         raise DomainError(
                             422, "TOOL_NOT_ALLOWED", "That action is not authorized in this turn."
                         )
-                    seen.add(call.id)
                     try:
                         raw = json.loads(redact(call.function.arguments))
                     except ValueError:
@@ -566,6 +715,8 @@ class Runner:
                     args = validated_arguments(name, raw)
                     if name in EDITS:
                         args["expected_version"] = self.cart["version"]
+                        if name == "add_to_cart" and ordered_units is not None:
+                            args["quantity"] = ordered_units
                         target = "old_dish_id" if name == "replace_cart_item" else "dish_id"
                         if reference and args.get(target) != reference:
                             raise DomainError(
@@ -580,29 +731,26 @@ class Runner:
                                 "new_dish_id" if name == "replace_cart_item" else target
                             )
                             known = {
-                                item["dish_id"]
+                                item["dish_id"]: item
                                 for item in [*self.turn.state.recommendations, *self.final_dishes]
-                            } | {item["dish"]["dish_id"] for item in self.cart.get("items", [])}
+                            } | {
+                                item["dish"]["dish_id"]: item["dish"] for item in self.cart["items"]
+                            }
                             explicit = set(re.findall(r"\bD\d{4}\b", text))
-                            if candidate not in known | explicit:
+                            if candidate not in known and candidate not in explicit:
                                 raise DomainError(
                                     422,
                                     "DISH_NOT_DISCOVERED",
                                     "Look up the dish before editing the cart.",
                                 )
-                    args = apply_tool_constraints(name, args, self.turn.state.constraints)
-                    state = self.turn.state
-                    if name == "search_restaurants" and state.cuisine is not None:
-                        args["cuisine"] = state.cuisine
-                    if name in {"search_restaurants", "get_menu"}:
-                        if state.min_spice is not None:
-                            args["min_spice_level"] = max(
-                                state.min_spice, args.get("min_spice_level", 0)
-                            )
-                        if state.max_spice is not None:
-                            args["max_spice_level"] = min(
-                                state.max_spice, args.get("max_spice_level", 5)
-                            )
+                            if replacement and name == "replace_cart_item":
+                                replacement.verify(known.get(candidate))
+                                args["quantity"] = replacement.line["quantity"]
+                    args = (
+                        self.catalogue_arguments(name, args, replacement)
+                        if name in CATALOGUE_TOOLS
+                        else apply_tool_constraints(name, args, self.turn.state.constraints)
+                    )
                     result = await self.tool(bridge, name, args)
                     if name in EDITS:
                         changed = name
@@ -741,9 +889,69 @@ class Runner:
             await self.tool(bridge, "clear_cart", {"expected_version": self.cart["version"]})
             self.say("Your cart is empty.")
             return
+        normalized = normalize(text)
+        items = self.cart["items"]
+        if (quantity := quantity_edit(normalized)) is not None:
+            if len(items) != 1:
+                self.clarify(
+                    "Which dish should I change?" if items else "Which dish would you like?"
+                )
+                return
+            line = items[0]
+            units = line["quantity"] + 1 if quantity == "increment" else quantity
+            if not 1 <= units <= MAX_LINE_QUANTITY:
+                self.clarify(f"How many portions would you like, from 1 to {MAX_LINE_QUANTITY}?")
+                return
+            await self.tool(
+                bridge,
+                "update_cart_item",
+                apply_tool_constraints(
+                    "update_cart_item",
+                    {
+                        "dish_id": line["dish"]["dish_id"],
+                        "quantity": units,
+                        "expected_version": self.cart["version"],
+                    },
+                    state.constraints,
+                ),
+            )
+            state.clarification = None
+            self.say("I updated the quantity. Review the cart total and delivery estimate.")
+            return
+        excludes = set(state.constraints.exclude_allergens) | self.turn.profile_allergens
+        excludes.update(
+            Allergen(label) for label in self.cart["active_constraints"]["exclude_allergens"]
+        )
+        if request := catalogue_request(normalized, excludes):
+            await self.catalogue_turn(bridge, request)
+            return
         reference = None
+        replacement = None
+        if "replace_cart_item" in intent.tools:
+            target = SWAP_TARGET.search(normalized)
+            if target and target[1] not in {"it", "that", "that dish", "this", "this dish"}:
+                options = [
+                    line
+                    for line in items
+                    if target[1] in normalize(line["dish"]["name"])
+                    or target[1] == line["dish"]["dish_id"].casefold()
+                ]
+            else:
+                options = items
+            if len(options) != 1:
+                self.clarify(
+                    "Which dish should I change?" if items else "Which dish would you like?"
+                )
+                return
+            reference = options[0]["dish"]["dish_id"]
+            if any(term in normalized for term in ("less spicy", "more spicy", "cheaper")):
+                replacement = Replacement(
+                    options[0],
+                    "cheaper" in normalized,
+                    "less spicy" in normalized,
+                    "more spicy" in normalized,
+                )
         if intent.referential:
-            items = self.cart["items"]
             if intent.tools & EDITS == {"add_to_cart"} and re.search(r"\bfirst\b", text, re.I):
                 if state.recommendations:
                     reference = str(state.recommendations[0]["dish_id"])
@@ -758,14 +966,13 @@ class Runner:
                     return
             elif reference is None:
                 reference = items[0]["dish"]["dish_id"]
-                if "less spicy" in text.casefold():
-                    state.min_spice, state.max_spice = None, items[0]["dish"]["spice_level"] - 1
-                    if state.max_spice < 0:
-                        state.max_spice = 0
-                        self.say("That dish is already at the lowest listed spice level.")
-                        return
         await self.plan(
-            bridge, text, intent.tools, reference, preview_after_add=intent.preview_after_add
+            bridge,
+            text,
+            intent.tools,
+            reference,
+            preview_after_add=intent.preview_after_add,
+            replacement=replacement,
         )
 
     async def run(self, text: str, approval: Approval | None) -> None:

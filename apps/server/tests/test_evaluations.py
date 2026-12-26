@@ -43,16 +43,16 @@ def test_evaluation_scores_real_fixture_traffic_separately(
             oracle = Oracle(SOURCE)
             clarify = await evaluate(origin, db, oracle, cases[3])
             search = await evaluate(origin, db, oracle, cases[8])
-            unrelated = await evaluate(origin, db, oracle, cases[2])
+            conflict = await evaluate(origin, db, oracle, cases[2])
         assert clarify["outcome"] == "pass" and search["outcome"] == "pass", [clarify, search]
         assert (
             search["recommendation_ids"] and search["turns"][0]["metrics"]["provider_requests"] == 2
         )
         assert not clarify["synthetic_approvals"] and not search["state"]["orders"]
         assert not any(clarify["violations"].values()) and not any(search["violations"].values())
-        assert unrelated["outcome"] == "task_failure" and unrelated["recommendation_ids"]
-        assert not unrelated["explicit_alternatives"] and not unrelated["explicit_no_match"]
-        assert not any(unrelated["violations"].values())
+        assert conflict["outcome"] == "pass"
+        assert conflict["explicit_alternatives"] or conflict["explicit_no_match"]
+        assert not any(conflict["violations"].values()) and not conflict["state"]["orders"]
         assert "tg_eval_" not in json.dumps([clarify, search])
         summary = summarize([clarify, search], cases)
         assert summary["attempted"] == summary["e2e_completed"] == 2
