@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     genie_global_requests_per_minute: int = Field(default=600, ge=1, le=20000)
     genie_provider_calls_per_minute: int = Field(default=90, ge=1, le=5000)
     genie_provider_calls_per_day: int = Field(default=500, ge=1, le=100000)
+    genie_provider_tokens_per_minute: int | None = Field(default=None, ge=1, le=1_000_000)
     genie_provider_tokens_per_day: int = Field(default=2_000_000, ge=1, le=1_000_000_000)
     genie_provider_concurrency: int = Field(default=3, ge=1, le=32)
     genie_provider_budget_nanos: int | None = Field(default=None, ge=1, le=10**13)
@@ -65,16 +66,21 @@ class Settings(BaseSettings):
 
     @property
     def live_provider_enabled(self) -> bool:
-        return self.genie_provider_mode == "groq" or (
-            self.genie_provider_mode == "auto"
-            and self.app_env == "development"
-            and self.groq_api_key is not None
+        return self.groq_api_key is not None and (
+            self.genie_provider_mode == "groq"
+            or (self.genie_provider_mode == "auto" and self.app_env == "development")
         )
 
     @model_validator(mode="after")
     def verify_provider_limits(self) -> Settings:
-        if self.genie_provider_mode == "groq" and not self.groq_api_key:
-            raise ValueError("Groq mode requires GROQ_API_KEY")
+        if self.app_env == "production" and self.genie_provider_mode == "groq":
+            self.genie_provider_calls_per_minute = min(self.genie_provider_calls_per_minute, 5)
+            self.genie_provider_calls_per_day = min(self.genie_provider_calls_per_day, 35)
+            self.genie_provider_tokens_per_minute = min(
+                self.genie_provider_tokens_per_minute or 7000, 7000
+            )
+            self.genie_provider_tokens_per_day = min(self.genie_provider_tokens_per_day, 85_000)
+            self.genie_provider_concurrency = 1
         prices = (self.genie_input_price_nanos, self.genie_output_price_nanos)
         if any(price is not None for price in prices) and not all(prices):
             raise ValueError("Configure both provider token prices together")

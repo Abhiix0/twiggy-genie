@@ -276,6 +276,39 @@ def test_token_and_estimated_spending_ceilings_apply_independently(
         assert session.get(QuotaWindow, ("provider-day", start)) is None
 
 
+def test_minute_token_reservations_cover_boundary_and_isolate_daily_cap(
+    db: Engine, quota_clock: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(app_env="test", genie_provider_tokens_per_minute=100)
+    quota = ProviderQuota(db, settings)
+    first = quota.reserve(50, 10)
+    quota.finish(first, None)
+    monkeypatch.setattr(quotas, "database_time", lambda _: quota_clock + timedelta(minutes=1))
+    with pytest.raises(DomainError) as denied:
+        quota.reserve(40, 1)
+    assert denied.value.code == "PROVIDER_RATE_LIMITED"
+    same_boundary = quota.reserve(35, 5)
+    quota.finish(same_boundary, None)
+    monkeypatch.setattr(quotas, "database_time", lambda _: quota_clock + timedelta(minutes=2))
+    quota.reserve(59, 1)
+
+
+def test_production_groq_caps_and_missing_secret_keep_commerce_configurable() -> None:
+    defaults = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        app_env="production",
+        genie_provider_mode="groq",
+        genie_provider_calls_per_day=100,
+    )
+    assert not defaults.live_provider_enabled
+    assert not defaults.genie_eval_live_enabled
+    assert defaults.genie_provider_calls_per_day == 35
+    assert defaults.genie_provider_calls_per_minute == 5
+    assert defaults.genie_provider_tokens_per_minute == 7000
+    assert defaults.genie_provider_tokens_per_day == 85_000
+    assert defaults.genie_provider_concurrency == 1
+
+
 def test_live_evaluator_access_is_opt_in_and_mcp_works(
     database_url: SecretStr,
     monkeypatch: pytest.MonkeyPatch,

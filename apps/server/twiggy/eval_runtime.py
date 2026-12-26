@@ -114,9 +114,11 @@ class BudgetedProvider:
             try:
                 reply = await self.metered.complete(messages, tools)
             except DomainError as error:
-                if error.code in {"PROVIDER_DAILY_LIMIT", "PROVIDER_RATE_LIMITED"} or (
-                    error.code == "PROVIDER_UNAVAILABLE" and "HTTP 429" in error.message
-                ):
+                if error.code in {
+                    "PROVIDER_DAILY_LIMIT",
+                    "PROVIDER_RATE_LIMITED",
+                    "PROVIDER_UPSTREAM_RATE_LIMITED",
+                }:
                     self.exhausted = True
                 raise
             finally:

@@ -105,6 +105,7 @@ def admit_turn(engine: Engine, settings: Settings, user: UUID, host: str | None)
 class Reservation:
     lease: UUID
     day: int
+    minute: int
     tokens: int
     cost_nanos: int
 
@@ -127,6 +128,7 @@ class ProviderQuota:
             now = database_time(session)
             current = int(now.timestamp())
             day = current - current % DAY
+            minute = current - current % MINUTE
             session.execute(delete(ProviderLease).where(ProviderLease.expires_at <= now))
             leases = session.scalars(
                 select(ProviderLease.expires_at).order_by(ProviderLease.expires_at)
@@ -144,6 +146,22 @@ class ProviderQuota:
                 "PROVIDER_RATE_LIMITED",
                 "Genie's model is at its request limit. Try again shortly.",
             )
+            if settings.genie_provider_tokens_per_minute is not None:
+                current_minute = session.get(QuotaWindow, ("provider-minute", minute))
+                previous_minute = session.get(QuotaWindow, ("provider-minute", minute - MINUTE))
+                assert current_minute is not None
+                # Include the full previous bucket so crossing a minute boundary cannot burst.
+                previous_tokens = previous_minute.tokens if previous_minute is not None else 0
+                if (
+                    previous_tokens + current_minute.tokens + total
+                    > settings.genie_provider_tokens_per_minute
+                ):
+                    raise blocked(
+                        "PROVIDER_RATE_LIMITED",
+                        "Genie's model is at its token limit. Try again shortly.",
+                        MINUTE - current % MINUTE,
+                    )
+                current_minute.tokens += total
             window = session.get(QuotaWindow, ("provider-day", day))
             if window is None:
                 window = QuotaWindow(
@@ -173,7 +191,7 @@ class ProviderQuota:
                     expires_at=now + timedelta(seconds=settings.genie_provider_seconds + 15),
                 )
             )
-        return Reservation(lease, day, total, cost)
+        return Reservation(lease, day, minute, total, cost)
 
     def finish(self, reservation: Reservation, reply: ProviderReply | None) -> None:
         with Session(self.engine) as session, session.begin():
@@ -186,6 +204,16 @@ class ProviderQuota:
             if released and reply is not None and reply.usage is not None:
                 usage = reply.usage
                 cost = self.cost(usage.prompt_tokens, usage.completion_tokens)
+                actual = max(usage.total_tokens, usage.prompt_tokens + usage.completion_tokens)
+                if self.settings.genie_provider_tokens_per_minute is not None:
+                    session.execute(
+                        update(QuotaWindow)
+                        .where(
+                            QuotaWindow.bucket == "provider-minute",
+                            QuotaWindow.window_start == reservation.minute,
+                        )
+                        .values(tokens=QuotaWindow.tokens + actual - reservation.tokens)
+                    )
                 session.execute(
                     update(QuotaWindow)
                     .where(
@@ -193,9 +221,7 @@ class ProviderQuota:
                         QuotaWindow.window_start == reservation.day,
                     )
                     .values(
-                        tokens=QuotaWindow.tokens
-                        + max(usage.total_tokens, usage.prompt_tokens + usage.completion_tokens)
-                        - reservation.tokens,
+                        tokens=QuotaWindow.tokens + actual - reservation.tokens,
                         cost_nanos=QuotaWindow.cost_nanos + cost - reservation.cost_nanos,
                     )
                 )

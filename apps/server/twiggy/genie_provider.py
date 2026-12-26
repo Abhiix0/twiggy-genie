@@ -107,6 +107,24 @@ class GroqProvider:
         except HTTPError:
             raise DomainError(503, "PROVIDER_UNAVAILABLE", "The model connection failed.") from None
         if response.status_code != 200:
+            if response.status_code in {401, 403}:
+                logger.warning("Groq authentication rejected status=%s", response.status_code)
+                raise DefinitiveProviderError(
+                    503, "PROVIDER_AUTH_FAILED", "Genie's model authentication is unavailable."
+                )
+            if response.status_code == 429:
+                retry = response.headers.get("retry-after", "")
+                seconds = (
+                    min(86_400, max(1, int(retry)))
+                    if retry.isascii() and retry.isdigit() and len(retry) < 7
+                    else 60
+                )
+                raise DefinitiveProviderError(
+                    429,
+                    "PROVIDER_UPSTREAM_RATE_LIMITED",
+                    "The model provider is at its limit. Try a specific cuisine or your cart.",
+                    retry_after=seconds,
+                )
             if response.status_code == 400:
                 logger.warning(
                     "Groq request rejected status=%s category=%s messages=%s tools=%s",
