@@ -290,7 +290,13 @@ def test_minute_token_reservations_cover_boundary_and_isolate_daily_cap(
     same_boundary = quota.reserve(35, 5)
     quota.finish(same_boundary, None)
     monkeypatch.setattr(quotas, "database_time", lambda _: quota_clock + timedelta(minutes=2))
-    quota.reserve(59, 1)
+    last = quota.reserve(59, 1)
+    quota.finish(last, None)
+
+    # A new test can use an earlier clock; it must not inherit this test's lease.
+    monkeypatch.setattr(quotas, "database_time", lambda _: quota_clock - timedelta(days=1))
+    earlier = quota.reserve(59, 1)
+    quota.finish(earlier, None)
 
 
 def test_production_groq_caps_and_missing_secret_keep_commerce_configurable() -> None:
