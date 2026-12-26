@@ -1,6 +1,6 @@
 # P08.4 release evidence
 
-**Status PARTIAL.** Functional, data, workflow and evaluation gates passed locally at `c30db58ede32d83e2af3b6f43be604ddb2da624a`. The final Gitleaks run is pending because automatic approval review ran out of workspace credits. The candidate has not been published.
+**Status LOCAL PASS.** Functional, data, workflow and evaluation gates passed locally at `c30db58ede32d83e2af3b6f43be604ddb2da624a`. The tracked-source and Git-history scans passed. Production release remains pending authorization and hosted verification.
 
 ## Audit findings and fixes
 
@@ -101,4 +101,4 @@ Two initial full runs reached 188 passes and four setup errors each because Wind
 | Browser | **20 passed** with zero failed or skipped in the final fresh-database run. Tested 360, 390, 768, 1280, 1440 and 1920 px, and the simulated 50-second startup. |
 | MCP and guardrails | Both official modes passed locally and in the public read-only recheck. The catalogue matrix covered 96 searches, 120 menus, 3,000 dishes and nine closed restaurants. Rejected operations had no observed unauthorized order, incompatible additions, or unrelated state changes in the direct persisted-state regressions. |
 | Workflow | `actionlint .github/workflows/p00.yml` passed. |
-| Secrets | The baseline hosted secrets job passed. The final Gitleaks scan was not executed because automatic approval review reported exhausted workspace credits. A fresh history and exact tracked-source scan remain release gates. |
+| Secrets | Gitleaks 8.30.1 reported no leaks in the available Git history and clean tracked-source archive. The read-only retry succeeded after an initial automatic approval review ran out of workspace credits. Environment files and the independent audit package remain Git-ignored. |
