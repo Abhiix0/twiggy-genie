@@ -90,8 +90,9 @@ QUANTITY_WORDS = dict(
     zip("one two three four five six seven eight nine ten".split(), range(1, 11), strict=True)
 )
 QUANTITY = rf"(?:\d{{1,3}}|{'|'.join(QUANTITY_WORDS)})"
-PER_UNIT = re.compile(r"\b(?:each|per (?:person|item|dish|portion|meal|serving))\b")
+PER_UNIT = re.compile(r"\b(each|per person|per (?:item|dish|portion|meal|serving))\b")
 PERSON_COUNT = re.compile(rf"\bfor ({QUANTITY}) (?:people|persons|diners|guests)\b")
+ITEM_COUNT = re.compile(rf"\bfor ({QUANTITY}) (?:items|dishes|portions|meals|servings)\b")
 ORDER_PREFIX = r"(?:please )?(?:(?:i want to |i'd like to |can you )?order(?: me)?|get me)"
 NAMED_ORDER = re.compile(rf"{ORDER_PREFIX} (?:(?P<units>{QUANTITY}) )?(?P<dish>.+)")
 SET_PORTIONS = re.compile(
@@ -302,11 +303,21 @@ def requested_limits(text: str) -> tuple[int | None, int | None, str | None]:
     valid = [int(value.replace(",", "")) for value in amounts if WHOLE_RUPEES.fullmatch(value)]
     if len(valid) != len(amounts) or (not valid and MONEY_CUE.search(text)):
         issue = "What is your maximum total budget in whole rupees?"
-    if valid and PER_UNIT.search(text):
-        people = PERSON_COUNT.search(text)
-        if len(amounts) != 1 or people is None or "total" in text or not portion_count(people[1]):
+    if valid and (units := PER_UNIT.findall(text)):
+        people, items = PERSON_COUNT.search(text), ITEM_COUNT.search(text)
+        if units == ["each"]:
+            count = None if people and items else people or items
+        else:
+            count = people if units == ["per person"] else items
+        if (
+            len(units) != 1
+            or len(amounts) != 1
+            or count is None
+            or "total" in text
+            or not portion_count(count[1])
+        ):
             return None, minutes, "What is the maximum total budget for the whole order?"
-        valid[0] *= portion_count(people[1])
+        valid[0] *= portion_count(count[1])
     if any(value > MAX_RUPEES for value in valid):
         valid = [value for value in valid if value <= MAX_RUPEES]
         issue = "What is your maximum total budget in whole rupees?"

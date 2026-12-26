@@ -212,6 +212,7 @@ def test_budget_eta_and_allergens_are_separate() -> None:
         ("Maximum ₹200, definitely below ₹600", 200, None),
         ("₹500 total for two", 500, None),
         ("₹250 each for two people", 500, None),
+        ("₹250 per item for three portions", 750, None),
         ("Within 30 minutes and under ₹400", 400, 30),
         ("Under ₹500 and within 20 minutes", 500, 20),
         ("Within 45 minutes, preferably no later than 25", None, 25),
@@ -241,6 +242,7 @@ def test_budget_revision_and_ambiguous_units_require_a_new_total() -> None:
     assert apply_text_constraints(state, "Make it three")
     assert state.constraints.max_total == 450 and state.constraints.exclude_allergens == ["dairy"]
     assert apply_text_constraints(state, "₹250 each")
+    assert apply_text_constraints(state, "₹250 per item for two people")
     assert apply_text_constraints(state, "₹299 total") is None
     assert state.constraints.max_total == 299
 
