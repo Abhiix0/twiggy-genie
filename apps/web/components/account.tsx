@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, api, errorText, sessionAction } from "../lib/api";
 import { allergenLabels, cities, diets, type Allergen, type City, type Profile } from "../lib/commerce";
 import { useSession } from "./session";
+import { RecentOrders } from "./orders";
 import { ActionLink, GenieArt, KitchenLoading, Notice, Protected } from "./ui";
 
 export function AuthPage({ signup = false, verificationFailed = false }: { signup?: boolean; verificationFailed?: boolean }) {
@@ -181,6 +182,7 @@ export function ProfilePage({ onboarding = false }: { onboarding?: boolean }) {
   if (onboarding && phase === "ready") return <section className="panel empty"><h1>Your food plan is ready</h1><ActionLink href="/">Explore meals</ActionLink></section>;
   return <Protected onboarding={onboarding}>
     <ProfileForm key={profile?.version ?? "new"} profile={profile} onboarding={onboarding} />
+    {!onboarding && <RecentOrders />}
     {phase === "error" && <button className="button secondary" onClick={() => void reloadSession()}>Reload profile</button>}
   </Protected>;
 }

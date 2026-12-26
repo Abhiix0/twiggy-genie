@@ -53,14 +53,68 @@ function History() {
   </>;
 }
 
-function Detail({ id }: { id: string }) {
-  const { notify, reorder, pending } = useSession();
+function ReorderAction({ order }: { order: Order }) {
+  const { reorder, pending } = useSession();
   const router = useRouter();
+  const [repeat, setRepeat] = useState(false);
+  const [error, setError] = useState("");
+  const add = async () => {
+    setError("");
+    try {
+      await reorder(order.items);
+      setRepeat(false);
+      router.push("/cart");
+    } catch (failure) { setError(errorText(failure)); }
+  };
+  return <><button className="button secondary" disabled={pending} onClick={() => { setError(""); setRepeat(true); }}>Reorder</button>
+    {repeat && <Modal title="Reorder these dishes?" close={() => { if (!pending) setRepeat(false); }}>
+      <p>Use an empty cart. Each dish is checked against today’s price, availability and your food preferences before it is added.</p>
+      <ul className="quote-lines">{order.items.map((line) => <li key={line.dish_id} className="row">
+        <CatalogueImage src={dishImage(line.dish_id)} alt="" className="line-thumb" sizes="48px" />{line.quantity} × {line.name}
+      </li>)}</ul>
+      <Notice message={error} />
+      <div className="actions"><Link className="button secondary" href="/cart">Review current cart</Link>
+        {!error && <button className="button accent" disabled={pending} onClick={() => void add()}>Add these dishes</button>}</div>
+    </Modal>}</>;
+}
+
+export function RecentOrders() {
+  const [orders, setOrders] = useState<Order[] | null>(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Page<Order>>("orders?limit=4", { signal: controller.signal }).then(({ items }) => {
+      if (!controller.signal.aborted) setOrders(items);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(errorText(failure));
+    });
+    return () => controller.abort();
+  }, [retry]);
+  return <section className="recent-orders stack" aria-labelledby="recent-orders-heading">
+    <header className="row between"><h2 id="recent-orders-heading">Recent orders</h2><ActionLink href="/orders">View all orders</ActionLink></header>
+    <Notice message={error} retry={() => { setError(""); setRetry((value) => value + 1); }} />
+    {!orders && !error && <Pending label="Loading recent orders" />}
+    {orders?.length === 0 && <PanelEmpty title="No orders yet"><ActionLink href="/" accent>Find a meal</ActionLink></PanelEmpty>}
+    {orders?.map((order) => <article className="panel recent-order" key={order.order_id}>
+      <CatalogueImage src={order.items[0] ? dishImage(order.items[0].dish_id) : null} alt="" className="line-thumb" sizes="64px" />
+      <div className="recent-order-copy"><h3>{order.restaurant_name}</h3>
+        <p>{order.items.map((line) => `${line.quantity} × ${line.name}`).join(", ")}</p>
+        <div className="facts"><time dateTime={order.created_at}>{new Date(order.created_at).toLocaleDateString("en-IN", { dateStyle: "medium" })}</time>
+          <span className={"chip " + (order.status === "CANCELLED" ? "warn" : "purple-chip")}>{statusText[order.status]}</span></div>
+      </div>
+      <div className="recent-order-actions"><strong>{inr(order.total_paise)}</strong>
+        <div className="actions"><ActionLink href={`/orders/${order.order_id}`}>View order</ActionLink>
+          {order.status !== "CANCELLED" && order.items.length > 0 && <ReorderAction order={order} />}</div></div>
+    </article>)}
+  </section>;
+}
+
+function Detail({ id }: { id: string }) {
+  const { notify } = useSession();
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const [repeat, setRepeat] = useState(false);
-  const [repeatError, setRepeatError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const latest = useRef<Order | null>(null);
@@ -97,15 +151,6 @@ function Detail({ id }: { id: string }) {
     } catch (failure) { setError(errorText(failure)); }
     finally { setConfirm(false); setBusy(false); cancellation.current = false; setRefresh((value) => value + 1); }
   };
-  const repeatOrder = async () => {
-    if (!order || pending) return;
-    setRepeatError("");
-    try {
-      await reorder(order.items);
-      setRepeat(false);
-      router.push("/cart");
-    } catch (error) { setRepeatError(errorText(error)); }
-  };
   return <>
     <ScreenTitle title={order?.restaurant_name ?? "Order tracking"}>Simulated delivery</ScreenTitle>
     <Link href="/orders" className="text-button">Back to orders</Link>
@@ -122,7 +167,7 @@ function Detail({ id }: { id: string }) {
         <p className="row"><Clock3 size={17} />Placed at {clockTime(order.created_at)}</p>
         <div className="actions">
           {order.cancellable && <button className="button secondary" onClick={() => setConfirm(true)}>Cancel order</button>}
-          <button className="button secondary" onClick={() => { setRepeatError(""); setRepeat(true); }}>Reorder</button>
+          <ReorderAction order={order} />
         </div>
       </section>
       <section className="panel tracking-panel">
@@ -135,15 +180,6 @@ function Detail({ id }: { id: string }) {
     </div>}
     {confirm && <Modal title="Cancel this order?" close={() => { if (!busy) setConfirm(false); }}><p>Cancellation is available before preparation starts.</p>
       <div className="actions"><button className="button secondary" disabled={busy} onClick={() => setConfirm(false)}>Keep order</button><button className="button accent" disabled={busy} onClick={() => void cancel()}>Cancel order</button></div>
-    </Modal>}
-    {repeat && <Modal title="Reorder these dishes?" close={() => { if (!pending) setRepeat(false); }}>
-      <p>Use an empty cart. Each dish is checked against today’s price, availability and your food preferences before it is added.</p>
-      {order && <ul className="quote-lines">{order.items.map((line) => <li key={line.dish_id} className="row">
-        <CatalogueImage src={dishImage(line.dish_id)} alt="" className="line-thumb" sizes="48px" />{line.quantity} × {line.name}
-      </li>)}</ul>}
-      <Notice message={repeatError} />
-      <div className="actions"><Link className="button secondary" href="/cart">Review current cart</Link>
-        {!repeatError && <button className="button accent" disabled={pending} onClick={() => void repeatOrder()}>Add these dishes</button>}</div>
     </Modal>}
   </>;
 }
