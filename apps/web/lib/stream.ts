@@ -1,4 +1,4 @@
-import type { Cart, Dish, Order, Pending } from "./commerce.ts";
+import { lifecycle, type Cart, type Dish, type Order, type Pending, type Tracking } from "./commerce.ts";
 
 type Recommendation = Dish & { restaurant_name: string };
 type Payloads = {
@@ -54,13 +54,18 @@ const validators: Record<keyof Payloads, (v: Frame) => boolean> = {
   done: (v) => values(v, ["outcome"]),
 };
 
-function frame(text: string, conversationId: string) {
+function eventFields(text: string) {
   let name = "";
   const data: string[] = [];
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith("event:")) name = line.slice(6).trim();
     if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
   }
+  return { name, data };
+}
+
+function frame(text: string, conversationId: string) {
+  const { name, data } = eventFields(text);
   if (!data.length) return null;
   if (name && !Object.hasOwn(validators, name)) return null;
   const parsed: unknown = JSON.parse(data.join("\n"));
@@ -73,38 +78,61 @@ function frame(text: string, conversationId: string) {
   return parsed as GenieEvent;
 }
 
-export async function readGenieStream(response: Response, conversationId: string, receive: (event: GenieEvent) => void) {
+async function* eventFrames(response: Response) {
   if (!response.headers.get("content-type")?.includes("text/event-stream") || !response.body) {
     throw new Error("Genie did not open an event stream");
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let buffer = "";
-  let previous = 0;
-  let turn = response.headers.get("x-turn-id");
-  let done = false;
   try {
-    while (!done) {
+    while (true) {
       const part = await reader.read();
       buffer += decoder.decode(part.value, { stream: !part.done });
       let match: RegExpExecArray | null;
-      while (!done && (match = /\r?\n\r?\n/.exec(buffer))) {
+      while ((match = /\r?\n\r?\n/.exec(buffer))) {
         if (match.index > 524288) throw new Error("Genie event too large");
-        const event = frame(buffer.slice(0, match.index), conversationId);
+        const text = buffer.slice(0, match.index);
         buffer = buffer.slice(match.index + match[0].length);
-        if (!event) continue;
-        if (event.seq <= previous || (turn && event.turn_id !== turn)) throw new Error("Events do not belong to this turn");
-        previous = event.seq;
-        turn = event.turn_id;
-        receive(event);
-        done = event.type === "done";
+        yield text;
       }
       if (buffer.length > 524288) throw new Error("Genie event too large");
       if (part.done) break;
     }
-    if (!done) throw new Error("The stream ended before the turn completed");
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
+  }
+}
+
+export async function readGenieStream(response: Response, conversationId: string, receive: (event: GenieEvent) => void) {
+  let previous = 0;
+  let turn = response.headers.get("x-turn-id");
+  for await (const text of eventFrames(response)) {
+    const event = frame(text, conversationId);
+    if (!event) continue;
+    if (event.seq <= previous || (turn && event.turn_id !== turn)) throw new Error("Events do not belong to this turn");
+    previous = event.seq;
+    turn = event.turn_id;
+    receive(event);
+    if (event.type === "done") return;
+  }
+  throw new Error("The stream ended before the turn completed");
+}
+
+export async function readOrderStream(response: Response, orderId: string, receive: (order: Tracking) => boolean) {
+  const statuses = new Set<string>([...lifecycle, "CANCELLED"]);
+  for await (const text of eventFrames(response)) {
+    const { name, data } = eventFields(text);
+    if (name === "unavailable") throw new Error("Order tracking interrupted");
+    if (name !== "snapshot" || !data.length) continue;
+    const snapshot: unknown = JSON.parse(data.join("\n"));
+    if (!record(snapshot) || snapshot.order_id !== orderId || !values(snapshot, ["restaurant_name", "status"]) ||
+      !statuses.has(String(snapshot.status)) || !numeric(snapshot, ["total_paise", "remaining_minutes"]) ||
+      typeof snapshot.cancellable !== "boolean" || !array(snapshot.items, line) ||
+      !array(snapshot.events, (event) => record(event) && typeof event.at === "string" && statuses.has(String(event.status)))) {
+      throw new Error("Invalid order snapshot");
+    }
+    if (receive(snapshot as Tracking)) return;
   }
 }

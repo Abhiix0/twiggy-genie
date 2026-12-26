@@ -58,6 +58,12 @@ export type Order = {
   total_paise: number; eta_minutes: number; remaining_minutes: number; created_at: string;
   items: Line[]; events: { status: OrderStatus; at: string }[]; cancellable: boolean;
 };
+export type Tracking = Omit<Order, "delivery_address" | "eta_minutes" | "created_at"> & {
+  restaurant_id?: string;
+};
+export type MealPeriod = "breakfast" | "lunch" | "evening" | "dinner" | "late_night";
+export type MealPick = Dish & { restaurant_name: string; previous_orders: number };
+export type MealPicks = { period: MealPeriod; items: MealPick[]; favourites: MealPick[]; matched_period: boolean };
 export type Pending = { preview_id: string; expires_at: string; stage: "ordinary" | "budget" | "high_value" | "placing" | "uncertain"; quote: Quote };
 export type Conversation = { id: string; title: string; updated_at: string; pending: Pending | null; last_order_id: string | null; constraints: CartConstraints };
 export type Trace = { sequence: number; name: string; duration_ms: number; outcome: string };

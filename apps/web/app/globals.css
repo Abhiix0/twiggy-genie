@@ -273,6 +273,31 @@ pre, .address-code { display: block; padding: 12px; max-width: 100%; overflow: a
 .composer { border: 1px solid var(--border); box-shadow: 0 4px 15px #21104311; }
 .composer textarea { resize: none; min-height: 34px; max-height: 94px; }
 .composer .icon-tile { width: 34px; height: 34px; border-radius: var(--pill); }
+.speaker-toggle { margin-left: auto; flex-shrink: 0; }
+.voice-mic, .voice-cancel { flex: 0 0 auto; }
+.voice-feedback { padding-inline: 8px; overflow-wrap: anywhere; }
+.voice-feedback span:last-child { min-width: 0; }
+.listening-dot { display: inline-block; flex: 0 0 10px; height: 10px; border-radius: 50%; background: var(--primary-strong); animation: listening-pulse 1.4s ease-in-out infinite; }
+@keyframes listening-pulse { 50% { box-shadow: 0 0 0 5px #795ce529; } }
+.voice-preference { flex-wrap: wrap; padding-inline: 8px; font-size: .78rem; color: var(--muted); gap: 6px; }
+.voice-preference select { width: auto; max-width: 100%; min-height: 34px; padding: 2px 8px; font-size: inherit; }
+.voice-preference details { margin-left: auto; }
+.voice-preference details[open] { flex: 1 0 100%; }
+.voice-preference summary { cursor: pointer; }
+.reply-audio { align-self: start; font-size: .85rem; }
+.meal-picks { min-width: 0; }
+.meal-picks > .row { justify-content: space-between; flex-wrap: wrap; }
+.meal-pick-strip { list-style: none; padding: 2px 2px 10px; margin: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(178px, 23%); gap: 12px; overflow-x: auto; scroll-snap-type: x proximity; }
+.meal-pick-strip li { min-width: 0; scroll-snap-align: start; }
+.inline-tracking { padding: 14px; display: grid; gap: 10px; animation: enter-content 180ms ease-out both; }
+.tracking-title { align-items: center; }
+.tracking-title > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.tracking-title h2 { font-size: 1.2rem; }
+.tracking-title p { font-size: .85rem; }
+.tracking-title > .food-image { flex: 0 0 56px; width: 56px; height: 56px; min-height: 56px; border-radius: 12px; }
+.tracking-current { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; color: var(--primary-strong); }
+.inline-tracking .timeline { margin-block: 0; }
+.inline-tracking .timeline li { font-size: .84rem; min-height: 28px; }
 .genie-aside { min-width: 0; }
 .empty { text-align: center; }
 .empty .icon-tile { margin-bottom: 9px; }

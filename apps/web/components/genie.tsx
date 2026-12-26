@@ -1,14 +1,16 @@
 "use client";
 
-import { ArrowUp, CalendarClock, CircleStop, List, Plus, ShoppingBag, WandSparkles } from "lucide-react";
+import { ArrowUp, CircleStop, List, Mic, Plus, ShoppingBag, Square, Volume2, VolumeX, X } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, api, errorText, request } from "../lib/api";
-import { inr, statusText, type Conversation, type Dish, type History, type Order, type Pending as PendingQuote, type Trace, type Turn } from "../lib/commerce";
+import { inr, type Conversation, type Dish, type History, type Tracking, type Pending as PendingQuote, type Trace, type Turn } from "../lib/commerce";
 import { readGenieStream } from "../lib/stream";
+import { useGenieSpeech } from "../lib/genie-speech";
 import { CartPanel } from "./cart-panel";
 import { QuoteDetails, useExpired } from "./checkout";
+import { GenieTracking } from "./genie-tracking";
 import { useSession } from "./session";
 import { DishCard, GenieArt, Notice, PanelEmpty, Pending, Protected } from "./ui";
 
@@ -18,6 +20,7 @@ const tools: Record<string, string> = {
   replace_cart_item: "Replacing a dish", clear_cart: "Clearing your cart", preview_order: "Preparing your quote",
   place_order: "Submitting the order", track_order: "Checking your order", cancel_order: "Cancelling the order",
   list_orders: "Reading your recent orders",
+  meal_recommendations: "Finding eligible meal picks",
 };
 const stageLabel = { ordinary: "Approve this quote", budget: "Approve budget overage", high_value: "Confirm high-value order" } as const;
 const stageAction = { ordinary: "approve", budget: "approve_budget", high_value: "approve_high_value" } as const;
@@ -52,10 +55,14 @@ function PendingApproval({ pending, busy, submit }: { pending: PendingQuote; bus
   </section>;
 }
 
-function ChatTurn({ turn }: { turn: Turn }) {
+function ChatTurn({ turn, play }: { turn: Turn; play?: (text: string, source?: string) => void }) {
   return <div className="turn">
     {turn.user && <p className="bubble user">{turn.user}</p>}
     {turn.assistant && <p className="bubble assistant">{turn.assistant}</p>}
+    {turn.assistant && turn.status === "completed" && play && <button className="text-button reply-audio"
+      type="button" aria-label="Play response" onClick={() => play(turn.assistant!, turn.user ?? undefined)}>
+      <Volume2 size={16} /> Play response
+    </button>}
     {!turn.assistant && turn.status === "running" && <p className="bubble assistant">Waiting for the server to finish this turn.</p>}
     <ToolTrace traces={turn.tools} />
   </div>;
@@ -68,9 +75,14 @@ function Workspace() {
   const [history, setHistory] = useState<History | null>(null);
   const [overlay, setOverlay] = useState<Draft | null>(null);
   const [liveCards, setLiveCards] = useState<{ items: Rec[]; portions?: number } | null>(null);
-  const [liveStatus, setLiveStatus] = useState<Order | null>(null);
+  const [liveStatus, setLiveStatus] = useState<Tracking | null>(null);
   const [liveQuote, setLiveQuote] = useState<PendingQuote | null>(null);
   const [input, setInput] = useState("");
+  const voiceDraft = useRef(false);
+  const speech = useGenieSpeech((transcript) => {
+    voiceDraft.current = true;
+    setInput(transcript);
+  });
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [problem, setProblem] = useState("");
@@ -161,6 +173,9 @@ function Workspace() {
     controller.current?.abort();
     controller.current = null;
     activeTurn.current = null;
+    speech.cancelListening();
+    speech.stopSpeaking();
+    if (voiceDraft.current) { voiceDraft.current = false; setInput(""); }
     follow.current = true;
     selection.current = id;
     setSelected(id); setBusy(false); setProblem(""); setHistory(null); setHistoryLoading(true);
@@ -172,6 +187,8 @@ function Workspace() {
   const create = async () => {
     if (creation.current || controller.current) return;
     creation.current = true;
+    speech.cancelListening();
+    speech.stopSpeaking();
     setCreating(true);
     try {
       const created = await api<Conversation>(basePath, { method: "POST", body: { title: "Meal planning" } });
@@ -194,8 +211,10 @@ function Workspace() {
     }
   };
 
-  const start = async (text?: string, approve?: { preview_id: string; action: string }) => {
+  const start = async (text?: string, approve?: { preview_id: string; action: string }, fromVoice = false) => {
     if (controller.current || creation.current) return;
+    speech.cancelListening();
+    speech.stopSpeaking();
     const active = new AbortController();
     controller.current = active;
     follow.current = true;
@@ -210,17 +229,19 @@ function Workspace() {
       }
       const room = id;
       setOverlay({ user: text ?? null, text: "", tools: [] });
-      if (text) setInput("");
+      if (text) { setInput(""); voiceDraft.current = false; }
       const response = await request("/api/commerce/" + basePath + "/" + room + (approve ? "/approve" : "/messages"), {
-        method: "POST", body: { request_id: crypto.randomUUID(), ...(approve ?? { text }) }, signal: active.signal,
+        method: "POST", body: { request_id: crypto.randomUUID(), ...(approve ?? { text, ...(fromVoice ? { source: "voice" } : {}) }) }, signal: active.signal,
       });
       activeTurn.current = response.headers.get("x-turn-id");
       const turnId = activeTurn.current;
+      let completedText = "";
       if (turnId) setOverlay((value) => value ? { ...value, turnId } : value);
       await readGenieStream(response, room, (event) => {
         if (controller.current !== active || selection.current !== room) return;
         switch (event.type) {
           case "text_delta":
+            completedText += event.payload.delta;
             setOverlay((value) => value ? { ...value, text: value.text + event.payload.delta } : value);
             break;
           case "tool_started":
@@ -241,8 +262,11 @@ function Workspace() {
             if (event.type === "order_placed") setLiveQuote(null);
             break;
           case "error": setProblem(event.payload.message); setTurnStatus("Request failed"); break;
-          case "done": setTurnStatus(event.payload.outcome === "completed" ? "Response complete" :
-            event.payload.outcome === "cancelled" ? "Response stopped" : "Check conversation state"); break;
+          case "done":
+            if (event.payload.outcome === "completed" && speech.enabled) speech.speak(completedText, text);
+            setTurnStatus(event.payload.outcome === "completed" ? "Response complete" :
+              event.payload.outcome === "cancelled" ? "Response stopped" : "Check conversation state");
+            break;
         }
       });
     } catch (error) {
@@ -271,15 +295,22 @@ function Workspace() {
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = input.trim();
-    if (text && !busy) void start(text);
+    if (text && !busy && speech.activity === "idle") void start(text, undefined, voiceDraft.current);
   };
   const turns = history?.conversation.id === selected
     ? history.turns.filter((turn) => turn.id !== overlay?.turnId) : [];
   const cards = liveCards?.items ?? history?.recommendations ?? [];
   const portions = liveCards?.portions ?? history?.recommendation_portions ?? 1;
+  const trackingId = liveStatus?.order_id ?? history?.conversation.last_order_id;
   return <div className="genie-layout" ref={layout}>
     <section className="panel chat">
-      <header className="chat-heading"><GenieArt size={120} /><div><h1>Your wish, <em>my dish.</em></h1><p>Tell Genie what you’re craving.</p></div></header>
+      <header className="chat-heading"><GenieArt size={120} /><div><h1>Your wish, <em>my dish.</em></h1><p>Tell Genie what you’re craving.</p></div>
+        <button type="button" className="button secondary round speaker-toggle" aria-label="Spoken replies"
+          aria-pressed={speech.enabled} title="Spoken replies" onClick={speech.togglePlayback}>
+          {speech.enabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
+        </button>
+        {speech.speaking && <button className="button secondary small" aria-label="Stop speaking" onClick={speech.stopSpeaking}><Square size={14} /></button>}
+      </header>
       <div className="conversation-bar">
         <label className="sr-only" htmlFor="conversation">Conversation history</label>
         <select id="conversation" aria-label="Conversation history" value={selected ?? ""} onChange={(event) => select(event.target.value)} disabled={listing}>
@@ -299,7 +330,7 @@ function Workspace() {
           <div className="actions">{["Something vegetarian under ₹500", "Find a quick dinner", "Show my cart"].map((hint) =>
             <button className="button secondary small" key={hint} onClick={() => setInput(hint)}>{hint}</button>)}</div>
         </PanelEmpty>}
-        {turns.map((turn) => <ChatTurn key={turn.id} turn={turn} />)}
+        {turns.map((turn) => <ChatTurn key={turn.id} turn={turn} play={speech.enabled ? speech.speak : undefined} />)}
         {overlay && <div className="turn">
           {overlay.user && <p className="bubble user">{overlay.user}</p>}
           <p className="bubble assistant" aria-live="polite">{overlay.text || "Working on your request…"}</p>
@@ -313,24 +344,41 @@ function Workspace() {
           </ol><p className="help">Illustrative food imagery. Check listed allergens before ordering.</p>
           {!busy && cards.length > 1 && <button className="text-button" onClick={() => setInput("Add the second one")}>Add the second one</button>}</section>}
         {liveQuote && <PendingApproval pending={liveQuote} busy={busy} submit={(preview_id, action) => void start(undefined, { preview_id, action })} />}
-        {liveStatus && <aside className="success-banner row between"><span>{statusText[liveStatus.status] ?? "Order updated"} · {inr(liveStatus.total_paise)}</span>
-          <Link href={"/orders/" + liveStatus.order_id}><CalendarClock size={17} /> Track order</Link></aside>}
-        {!liveStatus && history?.conversation.last_order_id && <Link className="button secondary small" href={"/orders/" + history.conversation.last_order_id}>View latest order</Link>}
+        {trackingId && <GenieTracking key={trackingId} id={trackingId} seed={liveStatus} />}
         <Notice message={problem} retryLabel={selected ? "Refresh conversation and cart" : "Reload conversations"}
           retry={selected ? () => { setProblem(""); void loadHistory(selected); void session.reloadCart(); } : () => void loadList()} />
       </div>
       {(turnStatus || reconciling) && <p className="help turn-status" role="status">{reconciling ? "Refreshing your conversation and cart…" : turnStatus}</p>}
+      {speech.activity !== "idle" && <div className="voice-feedback row" role="status">
+        <span className="listening-dot" aria-hidden="true" />
+        <span>{speech.activity === "listening" ? "Listening…" : "Finishing…"} {speech.interim}</span>
+      </div>}
+      {speech.message && <p className="help voice-feedback" role="status">{speech.message}</p>}
       <form className="composer" ref={composer} onSubmit={send}>
-        <span className="icon-tile"><WandSparkles size={19} /></span>
+        <button type="button" className="button secondary round voice-mic"
+          aria-label={speech.activity === "idle" ? "Start microphone" : "Stop listening"}
+          aria-describedby="genie-speech-privacy" disabled={busy || listing || historyLoading || speech.activity === "finishing"}
+          onClick={speech.activity === "idle" ? speech.listen : speech.finishListening}>
+          {speech.activity === "idle" ? <Mic size={18} /> : <Square size={16} />}
+        </button>
+        <span id="genie-speech-privacy" className="sr-only">Your browser may send audio to its speech service. Twiggy receives only transcripts you send.</span>
+        {speech.activity !== "idle" && <button type="button" className="button secondary round voice-cancel" aria-label="Cancel recording" onClick={speech.cancelListening}><X size={17} /></button>}
         <textarea aria-label="Message Genie" placeholder="Tell Genie what you crave…" value={input} rows={1} maxLength={2000}
-          onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
+          onChange={(event) => { if (speech.activity !== "idle") speech.cancelListening(); setInput(event.target.value); }} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault(); if (input.trim() && !busy) void start(input.trim());
+              event.preventDefault(); if (input.trim() && !busy && speech.activity === "idle") void start(input.trim(), undefined, voiceDraft.current);
             }
           }} />
         {busy ? <button className="button primary round" type="button" aria-label="Stop generation" onClick={() => void stop()}><CircleStop size={20} /></button> :
-          <button className="button primary round" aria-label="Send message" disabled={creating || !input.trim()}><ArrowUp size={21} /></button>}
+          <button className="button primary round" aria-label="Send message" disabled={creating || !input.trim() || speech.activity !== "idle"}><ArrowUp size={21} /></button>}
       </form>
+      <div className="voice-preference row"><label htmlFor="genie-speech-language">Mic language</label>
+        <select id="genie-speech-language" value={speech.language} disabled={speech.activity !== "idle"}
+          onChange={(event) => speech.setLanguage(event.target.value === "hi-IN" ? "hi-IN" : "en-IN")}>
+          <option value="en-IN">English (India)</option><option value="hi-IN">Hindi (India)</option>
+        </select>
+        <details><summary>Mic privacy</summary><p>Your browser may process audio using its speech service. Twiggy receives only transcripts you send.</p></details>
+      </div>
       <button className="genie-cart-button button accent" onClick={() => session.setSheetOpen(true)}><ShoppingBag size={18} />
         {session.cart ? "Open cart · " + inr(session.cart.total_paise) : "Open cart"}</button>
     </section>

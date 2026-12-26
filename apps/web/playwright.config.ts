@@ -10,7 +10,7 @@ const live = process.env.P05_LIVE_PROVIDER === "1";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: live ? "live.spec.ts" : "journeys.spec.ts",
+  testMatch: live ? "live.spec.ts" : ["journeys.spec.ts", "bonus.spec.ts"],
   workers: 1,
   retries: 0,
   timeout: 100_000,

@@ -8,6 +8,7 @@ import { api, errorText } from "../lib/api";
 import { catalogueFilters, catalogueHref, catalogueOffset, catalogueQuery } from "../lib/catalogue-filters";
 import { allergenLabels, cuisines, diets, inr, minutes, statusText, type Menu, type Order, type Page, type Restaurant } from "../lib/commerce";
 import { CartPanel } from "./cart-panel";
+import { MealSuggestions } from "./meal-picks";
 import { useSession } from "./session";
 import { cuisineImage, restaurantImages } from "../lib/catalogue-images";
 import { ActionLink, CatalogueImage, DishCard, GenieArt, Notice, PanelEmpty, Pending, Protected } from "./ui";
@@ -183,6 +184,7 @@ function Browse({ restaurantId }: { restaurantId?: string }) {
         {cuisine && <button className="text-button" onClick={() => selectCuisine("")}>Show all cuisines</button>}</div>
         <div className="cuisine-grid">{cuisines.map((value) => <button key={value} aria-pressed={cuisine === value} onClick={() => selectCuisine(value)}>
           <CatalogueImage src={cuisineImage(value)} alt="" className="cuisine-thumb" sizes="60px" />{value}</button>)}</div></section>}
+      {!restaurantId && !cuisine && !filters.size && <MealSuggestions />}
       <FilterBar menu={Boolean(restaurantId)} filters={filters} apply={apply} reset={reset} />
       <section aria-busy={loading} className="stack">
         <div className="row between"><h2>{restaurantId ? "Menu" : cuisine || "Nearby restaurants"}</h2>

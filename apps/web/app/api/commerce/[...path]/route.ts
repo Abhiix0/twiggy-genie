@@ -7,12 +7,14 @@ const id = "[a-zA-Z0-9-]{1,64}";
 const routes: [RegExp, string[]][] = [
   [/^profile$/, ["GET", "PATCH"]],
   [/^readiness$/, ["GET"]],
+  [/^meal-recommendations$/, ["GET"]],
   [new RegExp("^restaurants(?:/" + id + "/menu)?$"), ["GET"]],
   [/^cart$/, ["GET", "DELETE"]],
   [/^cart\/(?:items|replace|preview|confirm)$/, ["POST"]],
   [new RegExp("^cart/items/" + id + "$"), ["PATCH", "DELETE"]],
   [/^orders$/, ["GET", "POST"]],
   [new RegExp("^orders/" + id + "$"), ["GET"]],
+  [new RegExp("^orders/" + id + "/events$"), ["GET"]],
   [new RegExp("^orders/" + id + "/cancel$"), ["POST"]],
   [/^mcp\/tokens$/, ["POST"]],
   [new RegExp("^mcp/tokens/" + id + "$"), ["DELETE"]],
@@ -47,7 +49,8 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
     const target = new URL("/api/" + route + requestUrl.search, origin);
     const body = request.method === "GET" || !request.body ? undefined : await request.text();
     if (body && body.length > 16_384) return failure(413, "INPUT_TOO_LARGE", "This request is too large.");
-    const sse = /^genie\/conversations\/[^/]+\/(?:messages|approve)$/.test(route);
+    const sse = /^genie\/conversations\/[^/]+\/(?:messages|approve)$/.test(route) ||
+      /^orders\/[^/]+\/events$/.test(route);
     const upstream = await fetch(target, {
       method: request.method,
       headers: {
@@ -61,7 +64,7 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(sse ? 150_000 : 12_000)]),
     });
     const contentType = upstream.headers.get("content-type");
-    if (request.method === "GET" && upstream.ok && !contentType?.includes("application/json")) {
+    if (request.method === "GET" && upstream.ok && !contentType?.includes(sse ? "text/event-stream" : "application/json")) {
       await upstream.body?.cancel();
       return failure(503, "CONNECTION_INTERRUPTED", "The kitchen is temporarily unavailable. Try again.");
     }

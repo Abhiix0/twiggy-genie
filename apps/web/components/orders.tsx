@@ -12,7 +12,7 @@ import { useSession } from "./session";
 import { dishImage } from "../lib/catalogue-images";
 import { ActionLink, CatalogueImage, Modal, Notice, PanelEmpty, Pending, Protected } from "./ui";
 
-export function Timeline({ order }: { order: Order }) {
+export function Timeline({ order }: { order: Pick<Order, "status" | "events"> }) {
   return <ol className="timeline" aria-label="Order lifecycle">
     {lifecycle.map((status) => {
       const entry = order.events.find((event) => event.status === status);
