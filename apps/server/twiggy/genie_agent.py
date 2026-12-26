@@ -17,6 +17,7 @@ from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validat
 from twiggy.genie_policy import (
     COMMERCE_FEEDBACK,
     FOOD_BUDGET,
+    FOOD_QUOTA,
     LAST_ORDER,
     NAMED_ORDER,
     ORDER_HISTORY,
@@ -498,6 +499,8 @@ class Runner:
         args: Payload = {}
         if request.query:
             args["query"] = request.query
+        if request.restaurant_name:
+            args["query"] = request.restaurant_name
         if request.light:
             args["max_spice_level"] = 2
         args = self.catalogue_arguments("search_restaurants", args)
@@ -510,6 +513,12 @@ class Runner:
         matches = recommendations("search_restaurants", result)
         if request.query:
             matches = [dish for dish in matches if request.query in normalize(dish["name"])]
+        if request.restaurant_name:
+            matches = [
+                dish
+                for dish in matches
+                if normalize(dish["restaurant_name"]) == request.restaurant_name
+            ]
         state.clarification = None
         if request.quantity and matches:
             chosen = (
@@ -521,16 +530,22 @@ class Runner:
             await self.prepare_order(bridge, chosen["dish_id"], request.quantity)
             return
         await self.publish_recommendations(
-            matches, portions=portions, alternatives=bool(request.alternative and matches)
+            matches, portions=portions, alternatives=bool(request.conflict and matches)
         )
-        if request.alternative:
+        if request.conflict:
             self.say(
-                "The requested curry conflicts with your shellfish exclusion. "
+                "The requested dish conflicts with your listed "
+                f"{request.conflict.value} exclusion. "
                 + (
-                    "These are other curries that pass your listed filters."
+                    "These alternatives match your filters. Choose one if you’d like it instead."
                     if matches
-                    else "I found no matching curry alternative."
+                    else "I found no compatible alternative in your delivery city."
                 )
+            )
+        elif request.restaurant_name and not matches:
+            self.say(
+                "I could not find an open restaurant with that name "
+                "and an eligible menu in your delivery city."
             )
         elif request.restaurants and matches:
             names = list(dict.fromkeys(dish["restaurant_name"] for dish in matches))
@@ -545,8 +560,10 @@ class Runner:
             subject = "restaurants" if request.restaurants else "dishes"
             if request.cuisine == "Desserts" and not request.restaurants:
                 subject = "desserts"
+            quantity = f" for {portions} portions" if portions > 1 else ""
             self.say(
-                f"I found no matching {subject} in your delivery city within your constraints."
+                f"I found no matching {subject}{quantity} in your delivery city "
+                "within your constraints."
             )
 
     async def prepare_order(self, bridge: McpBridge, dish_id: str, quantity: int) -> None:
@@ -569,7 +586,7 @@ class Runner:
         )
         self.turn.state.selected_dish_id = dish_id
 
-    async def cheaper_choices(self, bridge: McpBridge) -> None:
+    async def related_choices(self, bridge: McpBridge, *, cheaper: bool, milder: bool) -> None:
         state = self.turn.state
         lines = self.cart["items"]
         if len(lines) == 1:
@@ -577,30 +594,32 @@ class Runner:
         elif not lines and len(state.recommendations) == 1:
             item, portions = state.recommendations[0], state.recommendation_portions
         else:
-            self.clarify("Which dish should I look for a cheaper alternative to?")
+            self.clarify("Which dish should I look for an alternative to?")
             return
         price = item["price_paise"]
-        if not isinstance(price, int) or price < 1:
+        if cheaper and (not isinstance(price, int) or price < 1):
             self.say("I couldn’t verify a lower price for this dish.")
+            return
+        if milder and item["spice_level"] == 0:
+            self.say("That dish already has the lowest listed spice level.")
             return
         filters = self.catalogue_arguments(
             "get_menu",
-            {
-                "restaurant_id": item["restaurant_id"],
-                "max_price": (price - 1) // PAISE_PER_RUPEE,
-            },
+            {"restaurant_id": item["restaurant_id"]},
+            Replacement({"dish": item}, cheaper, milder, False),
         )
         if state.constraints.max_total is not None:
-            filters["max_price"] = min(
-                filters["max_price"], state.constraints.max_total // portions
-            )
+            portion_cap = state.constraints.max_total // portions
+            filters["max_price"] = min(filters.get("max_price", portion_cap), portion_cap)
         data = await self.tool(bridge, "get_menu", filters)
-        matches = recommendations("get_menu", data)
+        matches = [
+            dish for dish in recommendations("get_menu", data) if dish["dish_id"] != item["dish_id"]
+        ]
         await self.publish_recommendations(matches, portions=portions)
         self.say(
-            "These lower-priced dishes match your filters at the same restaurant."
+            "These alternatives match your filters at the same restaurant."
             if matches
-            else "I found no cheaper dish at the same restaurant within your filters."
+            else "I found no matching alternative at the same restaurant within your filters."
         )
 
     async def order_history_turn(self, bridge: McpBridge, text: str) -> None:
@@ -1002,6 +1021,9 @@ class Runner:
         action = approval.action if approval else text_approval(text)
         if action:
             if pending is None:
+                if action == "reject":
+                    self.say("Okay. No order was submitted for this request.")
+                    return
                 raise DomainError(
                     409, "APPROVAL_REQUIRED", "Ask for a checkout preview before approving."
                 )
@@ -1026,8 +1048,24 @@ class Runner:
             return
         if outside_delivery_city(text, self.turn.delivery_city):
             raise DomainError(409, "CITY_MISMATCH", "Search within your profile’s delivery city.")
-        if re.fullmatch(r"(?:show(?: me)? |what(?: is|'s) )?(?:my |the )?quota\??", normalized):
-            self.clarify("Do you mean your food budget or Genie’s AI usage allowance?")
+        if state.quota_request is not None:
+            original, state.quota_request = state.quota_request, None
+            if normalized in {"food", "budget", "food budget", "my food budget"}:
+                text = FOOD_QUOTA.sub("within my food budget", original)
+                normalized = normalize(text)
+            elif normalized in {"ai", "ai quota", "ai usage", "ai usage allowance"}:
+                self.say(
+                    "Genie has a shared model usage limit. Menu and cart tools remain available."
+                )
+                return
+        if FOOD_QUOTA.search(normalized) or re.fullmatch(
+            r"(?:show(?: me)? |what(?: is|'s) )?(?:my |the )?quota\??", normalized
+        ):
+            state.quota_request = (
+                redact(normalized) if FOOD_QUOTA.search(normalized) else "show my budget"
+            )
+            self.clarify("Do you mean your food budget or your AI usage allowance?")
+            await self.checkpoint()
             return
         if re.fullmatch(
             r"(?:show(?: me)? |what(?: is|'s) )(?:my |the )?(?:default |food )?budget\??",
@@ -1048,24 +1086,33 @@ class Runner:
         if question:
             if state.allergen_clarification is not None and state.allergen_request is None:
                 state.allergen_request = redact(text)
+            if state.budget_clarification is not None and state.budget_request is None:
+                state.budget_request = redact(text)
             await self.checkpoint()
             self.clarify(question)
             return
-        if state.allergen_request is not None:
-            original = state.allergen_request
-            state.allergen_request = None
+        if resume_request := state.allergen_request or state.budget_request:
+            state.allergen_request = state.budget_request = None
             state.clarification = None
             await self.checkpoint()
-            if request := read_only_catalogue(normalize(original)):
+            if request := read_only_catalogue(normalize(resume_request)):
                 await self.catalogue_turn(bridge, request)
             else:
-                self.clarify("I saved those exclusions. Which meal should I look for?")
+                self.clarify("I saved those restrictions. Which meal should I look for?")
             return
         if SIMILAR_ORDER.fullmatch(normalized):
             await self.order_history_turn(bridge, normalized)
             return
-        if re.fullmatch(r"(?:can you )?find (?:me )?a cheaper alternative\??", normalized):
-            await self.cheaper_choices(bridge)
+        if re.fullmatch(
+            r"(?:(?:can you )?find (?:me )?a cheaper alternative|something cheaper)\??", normalized
+        ):
+            await self.related_choices(bridge, cheaper=True, milder=False)
+            return
+        if normalized in {"show me alternatives", "something different", "less spicy"}:
+            await self.related_choices(bridge, cheaper=False, milder=normalized == "less spicy")
+            return
+        if normalized == "actually, the other one":
+            self.clarify("Which recommendation do you mean?")
             return
         intent = intent_for(text)
         if intent.clarification:
@@ -1176,7 +1223,9 @@ class Runner:
         replacement = None
         if "replace_cart_item" in intent.tools:
             target = SWAP_TARGET.search(normalized)
-            if target and target[1] not in {"it", "that", "that dish", "this", "this dish"}:
+            if target and (index := ORDINALS.get(target[1].partition(" ")[0])) is not None:
+                options = items[index : index + 1]
+            elif target and target[1] not in {"it", "that", "that dish", "this", "this dish"}:
                 options = [
                     line
                     for line in items

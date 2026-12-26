@@ -30,6 +30,13 @@ APPROVALS: dict[str, Action] = {
     "don't place it": "reject",
     "do not place it": "reject",
     "actually, don't order it": "reject",
+    "no thanks": "reject",
+    "never mind": "reject",
+    "actually don't": "reject",
+    "actually, don't": "reject",
+    "wait": "reject",
+    "cancel that": "reject",
+    "not yet": "reject",
 }
 
 SYSTEM = (
@@ -88,7 +95,7 @@ PERSON_COUNT = re.compile(rf"\bfor ({QUANTITY}) (?:people|persons|diners|guests)
 ORDER_PREFIX = r"(?:please )?(?:(?:i want to |i'd like to |can you )?order(?: me)?|get me)"
 NAMED_ORDER = re.compile(rf"{ORDER_PREFIX} (?:(?P<units>{QUANTITY}) )?(?P<dish>.+)")
 SET_PORTIONS = re.compile(
-    rf"(?:please )?(?:make|set) (?:it|that) (?:to )?({QUANTITY})(?: portions?)?"
+    rf"(?:please )?(?:make|set) (?:it|that) (?:to )?({QUANTITY})(?: portions?)?(?: instead)?"
 )
 MORE_PORTIONS = re.compile(r"(?:please )?(?:add )?another portion(?: please)?")
 SWAP_TARGET = re.compile(r"\b(?:swap|replace) (?:the |my )?(.+?) (?:for|with)\b")
@@ -103,7 +110,12 @@ SIMILAR_ORDER = re.compile(
     r"(?:find(?: me)? something like my (?:previous|last) order|my usual dinner|"
     r"reorder my (?:previous|last) order)\??"
 )
-FOOD_BUDGET = re.compile(r"(?:within|under) (?:my |the )?(?:current |default |food )?budget\b")
+FOOD_BUDGET = re.compile(
+    r"\b(?:within|under) (?:my |the )?"
+    r"(?:(?:current |default |remaining )?(?:food )?budget|current limit)\b"
+)
+FOOD_QUOTA = re.compile(r"\b(?:within|under) (?:my |the )?(?:current |remaining )?quota\b")
+ANY_CUISINE = re.compile(r"\b(?:any cuisine|clear (?:my |the )?cuisine(?: filter)?)\b")
 CANCEL_ORDER = re.compile(r"(?:please )?cancel (?:my |the |this )?order(?:\s+(.+))?\??")
 TRACK_ORDER = re.compile(r"(?:please )?(?:track|where is) (?:my |the |this )?order(?:\s+(.+))?\??")
 CANONICAL_ORDER_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -307,9 +319,10 @@ class CatalogueRequest:
     quantity: int | None = None
     cuisine: Cuisine | None = None
     light: bool = False
-    alternative: bool = False
+    conflict: Allergen | None = None
     portions: int = 1
     restaurants: bool = False
+    restaurant_name: str | None = None
 
 
 def catalogue_request(text: str, excludes: set[Allergen]) -> CatalogueRequest | None:
@@ -322,10 +335,24 @@ def catalogue_request(text: str, excludes: set[Allergen]) -> CatalogueRequest | 
     meal = re.sub(r"\s+,", ",", meal)
     if re.fullmatch(r"(?:please )?(?:(?:find|suggest|show)(?: me)? )?(?:a |some )?desserts?", meal):
         return CatalogueRequest(cuisine=Cuisine.DESSERTS)
-    if Allergen.SHELLFISH in excludes and re.fullmatch(
-        r"(?:(?:i want|suggest|find)(?: me)? (?:a )?)?(?:prawn|shrimp) curry", meal
+    opener = r"(?:(?:i want|can i have|suggest|find|order|get)(?: me)? (?:a )?)?"
+    for allergen, requested, alternative in (
+        (Allergen.SHELLFISH, r"(?:prawn|shrimp) curry", "curry"),
+        (Allergen.EGG, r"egg fried rice", "fried rice"),
     ):
-        return CatalogueRequest(query="curry", alternative=True)
+        if allergen in excludes and re.fullmatch(opener + requested + r"(?: please)?\??", meal):
+            return CatalogueRequest(query=alternative, conflict=allergen)
+    if match := re.fullmatch(
+        r"(?:please )?order from ([\w][\w' -]{1,100})(?:, (?:whatever|what) they recommend)?\??",
+        meal,
+    ):
+        return CatalogueRequest(restaurants=True, restaurant_name=match[1].strip())
+    if bulk := re.fullmatch(
+        rf"(?:please )?order ({QUANTITY}) ([\w][\w' -]{{2,80}}) for "
+        r"(?:the |my |our )?(?:office|team|group|family)",
+        meal,
+    ):
+        return CatalogueRequest(query=bulk[2].removesuffix("s"), quantity=portion_count(bulk[1]))
     if re.fullmatch(
         r"(?:please )?(?:get me|order(?: me)?) a light "
         r"(?:jain|vegetarian|veg) (?:lunch|meal|dinner)",
@@ -357,11 +384,14 @@ def catalogue_request(text: str, excludes: set[Allergen]) -> CatalogueRequest | 
 def read_only_catalogue(text: str) -> CatalogueRequest | None:
     """Recognize bounded discovery requests without sending them to the provider."""
     meal = FOOD_BUDGET.sub("", CAP.sub("", ETA.sub("", text)))
-    meal = re.sub(r"\bthat arrives\b", "", meal)
+    meal = re.sub(
+        r"\b(?:that arrives|according to my preferences)\b", "", ANY_CUISINE.sub("", meal)
+    )
     meal = " ".join(meal.strip(" ?,.!").split())
+    meal = re.sub(r"(?:\s+(?:but|and|definitely|preferably|from))+$", "", meal)
     for cuisine in Cuisine:
         if re.fullmatch(
-            r"(?:show(?: me)?|find(?: me)?|list) "
+            r"(?:(?:show(?: me)?|find(?: me)?|list) )?"
             rf"{re.escape(cuisine.value.casefold())} restaurants",
             meal,
         ):
@@ -432,6 +462,8 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.allergen_clarification = None
         state.allergen_request = None
         state.budget_clarification = None
+        state.budget_request = None
+        state.quota_request = None
         state.recommendations = []
         state.cuisine, state.min_spice, state.max_spice = None, None, None
         return "Which meal would you like to look for?"
@@ -477,16 +509,30 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         return "What budget or delivery time limit should I use?"
     if state.constraints != old:
         state.recommendations = []
-    for option in Cuisine:
-        if option is not Cuisine.BIRYANI and re.search(
-            rf"\b{re.escape(option.value.casefold())}\b", normalized
-        ):
-            state.cuisine = option
-            break
+    prior_preferences = (state.cuisine, state.min_spice, state.max_spice)
+    if ANY_CUISINE.search(normalized):
+        state.cuisine = None
+    else:
+        cuisines = [
+            option
+            for option in Cuisine
+            if re.search(
+                (
+                    r"(?:^biryani$|\bbiryani (?:restaurants?|places|cuisine)\b)"
+                    if option is Cuisine.BIRYANI
+                    else rf"\b{re.escape(option.value.casefold())}\b"
+                ),
+                normalized,
+            )
+        ]
+        if len(cuisines) == 1:
+            state.cuisine = cuisines[0]
     if re.search(r"\b(?:mild|not spicy)\b", normalized):
         state.min_spice, state.max_spice = None, 2
     elif re.search(r"(?<!less )(?<!more )\bspicy\b", normalized):
         state.min_spice, state.max_spice = 3, None
+    if prior_preferences != (state.cuisine, state.min_spice, state.max_spice):
+        state.recommendations = []
     if budget_issue:
         state.budget_clarification = budget_issue
     elif max_total is not None:
