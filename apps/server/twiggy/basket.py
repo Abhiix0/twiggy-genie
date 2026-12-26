@@ -200,6 +200,14 @@ def assess(
             message="The estimated delivery time exceeds your active limit.",
         ),
     ]
+    if (unit_cap := constraints.max_unit_price_paise) is not None:
+        checks.append(
+            check(
+                code="UNIT_PRICE_EXCEEDED",
+                passed=all(line.dish.price_paise <= unit_cap for line in lines.values()),
+                message="A dish exceeds your maximum price per item.",
+            )
+        )
     conflicts = allergens.intersection(
         label for line in lines.values() for label in line.dish.allergens
     )

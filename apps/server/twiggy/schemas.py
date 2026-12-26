@@ -27,6 +27,7 @@ from twiggy.values import (
 # FastAPI must see the list annotation itself to collect repeated query parameters.
 Allergens = Annotated[list[Allergen], BeforeValidator(normalize_allergens)]
 type Rupees = Annotated[int, Field(strict=True, ge=0, le=MAX_RUPEES)]
+type Paise = Annotated[int, Field(strict=True, ge=0, le=MAX_RUPEES * PAISE_PER_RUPEE)]
 type Minutes = Annotated[int, Field(strict=True, ge=0, le=100_000)]
 type Quantity = Annotated[int, Field(strict=True, ge=1, le=MAX_LINE_QUANTITY)]
 type Version = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
@@ -103,15 +104,15 @@ class ProfileView(BaseModel):
 
 class CartConstraints(Input):
     max_total: Rupees | None = None
+    max_unit_price: Rupees | None = Field(default=None, exclude_if=lambda value: value is None)
     max_eta_minutes: Minutes | None = None
     diet: Diet | None = None
     exclude_allergens: Allergens = Field(default_factory=list)
 
 
 class ActiveConstraints(Input):
-    max_total_paise: (
-        Annotated[int, Field(strict=True, ge=0, le=MAX_RUPEES * PAISE_PER_RUPEE)] | None
-    ) = None
+    max_total_paise: Paise | None = None
+    max_unit_price_paise: Paise | None = Field(default=None, exclude_if=lambda value: value is None)
     max_eta_minutes: Minutes | None = None
     diet: Diet | None = None
     exclude_allergens: Allergens = Field(default_factory=list)

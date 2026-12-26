@@ -111,6 +111,8 @@ These four extensions are discoverable alongside the mandatory eight.
 
 Update and replace also accept the optional tightening arguments from `add_to_cart`. Cart writes use an optional `expected_version` to reject stale clients. `clear_cart` is the only explicit reset exposed by MCP. P04 will own any further conversation-based constraint changes.
 
+P08.6 adds optional `max_unit_price` in whole rupees to add, update and replace. It tightens the maximum canonical price per dish independently of `max_total`. Cart and quote snapshots include `max_unit_price_paise` when the cap is active. Browse through meal recommendations can use `dish_query` to match dish names or exact dish IDs without matching a restaurant name alone. Existing call shapes remain valid.
+
 ## 6. Stable error vocabulary
 | Code | Meaning |
 |---|---|

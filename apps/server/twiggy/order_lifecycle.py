@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from math import ceil
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
 from twiggy.errors import DomainError
@@ -15,6 +15,14 @@ from twiggy.values import Allergen, VegType
 STATUS_RANK = {status: rank for rank, status in enumerate(OrderStatus)}
 CANCELLABLE = {OrderStatus.PLACED, OrderStatus.ACCEPTED}
 TERMINAL = {OrderStatus.DELIVERED, OrderStatus.CANCELLED}
+
+
+def delivered_by(now: datetime) -> ColumnElement[bool]:
+    """Read the effective delivery state without materializing scheduled events."""
+    return or_(
+        Order.status == OrderStatus.DELIVERED,
+        (Order.status != OrderStatus.CANCELLED) & (Order.delivered_due_at <= now),
+    )
 
 
 def simulated_delay(minutes: int, speed_factor: int) -> timedelta:

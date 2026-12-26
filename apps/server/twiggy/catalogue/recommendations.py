@@ -1,10 +1,11 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,7 +13,8 @@ from twiggy.basket import load_basket
 from twiggy.catalogue.discovery import Matches, collect_matches, validate_city
 from twiggy.models import Dish, Restaurant
 from twiggy.order_clock import Clock
-from twiggy.order_models import Order, OrderItem, OrderStatus
+from twiggy.order_lifecycle import delivered_by
+from twiggy.order_models import Order, OrderItem
 from twiggy.schemas import ActiveConstraints, CatalogueFilters, DishView, Quantity, Rupees
 from twiggy.values import PAISE_PER_RUPEE
 
@@ -44,6 +46,10 @@ MEAL_WORDS: dict[MealPeriod, tuple[str, ...]] = {
 class PickFilters(CatalogueFilters):
     period: MealPeriod | None = None
     max_total: Rupees | None = None
+    dish_query: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+        | None
+    ) = None
     portions: Quantity = 1
     limit: int = Field(6, ge=1, le=6)
 
@@ -74,10 +80,10 @@ def meal_period(now: datetime) -> MealPeriod:
     return MealPeriod.LATE_NIGHT
 
 
-def delivered_preferences(session: Session, user_id: UUID) -> Counter[str]:
+def delivered_preferences(session: Session, user_id: UUID, now: datetime) -> Counter[str]:
     recent = (
         select(Order.id)
-        .where(Order.user_id == user_id, Order.status == OrderStatus.DELIVERED)
+        .where(Order.user_id == user_id, delivered_by(now))
         .order_by(Order.placed_at.desc(), Order.id.desc())
         .limit(24)
     )
@@ -87,7 +93,8 @@ def delivered_preferences(session: Session, user_id: UUID) -> Counter[str]:
 def recommend(session: Session, user_id: UUID, filters: PickFilters, *, clock: Clock) -> MealPicks:
     basket = load_basket(session, user_id, write=False)
     validate_city(basket.profile, filters)
-    period = filters.period or meal_period(clock(session))
+    now = clock(session)
+    period = filters.period or meal_period(now)
     active = ActiveConstraints.model_validate(basket.cart.active_constraints)
     cap = (
         min(
@@ -118,7 +125,7 @@ def recommend(session: Session, user_id: UUID, filters: PickFilters, *, clock: C
         ((restaurant, dish) for restaurant, dish in candidates),
         groups,
     )
-    frequency = delivered_preferences(session, user_id)
+    frequency = delivered_preferences(session, user_id, now)
     preferred = frequency.most_common(2)
     usual = (
         preferred[0][0]
@@ -129,7 +136,13 @@ def recommend(session: Session, user_id: UUID, filters: PickFilters, *, clock: C
     def relevant(dish: DishView) -> bool:
         return any(word in dish.name.casefold() for word in MEAL_WORDS[period])
 
-    dishes = [(dish, group.restaurant.name) for group in groups.values() for dish in group.dishes]
+    query = filters.dish_query.casefold() if filters.dish_query else None
+    dishes = [
+        (dish, group.restaurant.name)
+        for group in groups.values()
+        for dish in group.dishes
+        if query is None or query in dish.name.casefold() or query == dish.dish_id.casefold()
+    ]
     ranked = sorted(
         dishes,
         key=lambda pair: (

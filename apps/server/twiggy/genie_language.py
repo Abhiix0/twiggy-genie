@@ -11,12 +11,13 @@ class LanguageTurn:
     browse: bool = False
     clarify: bool = False
     alternative: tuple[str, bool] | None = None
+    unverified_ingredient: str | None = None
 
 
 HINDI = re.compile(
     r"\b(?:bhai|mujhe|muje|chahiye|chaiye|dikhao|dikha do|dikhana|kar do|karo|karna|"
     r"nahi|nahin|nhi|nai|mat|haan|han|lekin|agar|wala|wali|wale|pichli|pichhli|"
-    r"khana|khaun|kuch|andar|zyada|sasta|sasti|jaldi|mera|meri|aur|dono|rupaye)\b"
+    r"khana|khaun|kuch|andar|zyada|sasta|sasti|jaldi|mera|meri|aur|dono|rupaye|bina)\b"
 )
 NO = r"(?:nahi|nahin|nhi|nai)"
 NUMBER = r"(?:[0-9]+|ek|do|teen|chaar|char|paanch|panch)"
@@ -60,6 +61,8 @@ EXACT = (
 EXCLUSION_WORDS = {
     "peanut": "peanuts",
     "peanuts": "peanuts",
+    "groundnuts": "peanuts",
+    "groundnut": "peanuts",
     "moongfali": "peanuts",
     "mungfali": "peanuts",
     "dairy": "dairy",
@@ -72,12 +75,33 @@ EXCLUSION_WORDS = {
     "anda": "egg",
     "ande": "egg",
     "nuts": "nuts",
+    "nut": "nuts",
     "tree nuts": "tree nuts",
+    "tree nut": "tree nuts",
     "shellfish": "shellfish",
     "prawns": "shellfish",
 }
 ALLERGEN = "|".join(sorted(EXCLUSION_WORDS, key=len, reverse=True))
-ALLERGEN_LIST = rf"\b((?:{ALLERGEN})(?:(?:\s*,\s*|\s+(?:aur|and)\s+)(?:{ALLERGEN}))*)"
+ALLERGEN_LIST = rf"\b((?:{ALLERGEN})(?:(?:\s*,\s*|\s+(?:aur|and|ya|or)\s+)(?:{ALLERGEN}))*)\b"
+MEAT = r"(?:chicken|mutton|fish|meat|pork|beef)"
+NON_INGREDIENT_NEGATIONS = {
+    "abhi",
+    "order",
+    "karna",
+    "kar",
+    "karo",
+    "cancel",
+    "cancellation",
+    "haan",
+    "han",
+    "yes",
+    "it",
+    "do",
+    "chahiye",
+    "chaiye",
+    "dikhao",
+    "show",
+}
 
 
 def number(text: str) -> str:
@@ -115,8 +139,18 @@ def interpret(raw: str) -> LanguageTurn:
         "शाकाहारी": "veg",
         "डोसा": "dosa",
         "पनीर": "paneer",
+        "बिना": "bina",
+        "में": "mein",
+        "लिए": "liye",
+        "दूध": "doodh",
+        "डेयरी": "dairy",
+        "नट्स": "nuts",
+        "अंडा": "anda",
+        "सोया": "soy",
+        "ग्लूटेन": "gluten",
+        "चिकन": "chicken",
     }.items():
-        text = re.sub(rf"(?<!\S){source}(?!\w)", target, text)
+        text = re.sub(rf"(?<![\w\u0900-\u097f]){source}(?![\w\u0900-\u097f])", target, text)
     if not HINDI.search(text):
         return LanguageTurn(raw)
     command = text.rstrip(".!").replace(",", " ")
@@ -129,13 +163,12 @@ def interpret(raw: str) -> LanguageTurn:
         rf"(?:(?:abhi )?(?:order )?mat (?:karo|karna)|(?:order )?{NO} (?:karna|chahiye))", command
     ):
         return LanguageTurn("No", True)
-    # Mixed affirmations, hypotheticals and negated cancellations never become commands.
-    if (
+    # Restriction extraction still runs for a message that cannot authorize an action.
+    uncertain_action = bool(
         re.search(r"\b(?:agar|lekin|unless|only if|if|but)\b", text)
         or (re.match(r"(?:haan|han)\b", text) and not re.fullmatch(r"(?:haan|han)", command))
         or re.search(r"\b(?:cancel|cancellation)\b.*\bmat\b", text)
-    ):
-        return LanguageTurn(text, True, clarify=True)
+    )
     if re.fullmatch(rf"dono(?: {NO} chahiye| avoid karo)?", command):
         return LanguageTurn("both", True)
     for pattern, replacement in EXACT:
@@ -169,18 +202,37 @@ def interpret(raw: str) -> LanguageTurn:
     text = re.sub(r"\b([0-9][0-9,.]*)\s*(?:rupaye|rupees)\b", r"₹\1", text)
 
     def exclude(match: re.Match[str]) -> str:
-        values = re.split(r"\s*,\s*|\s+(?:aur|and)\s+", match[1])
+        values = re.split(r"\s*,\s*|\s+(?:aur|and|ya|or)\s+", match[1])
         return "without " + " and ".join(EXCLUSION_WORDS[value] for value in values)
 
     text = re.sub(
-        ALLERGEN_LIST + rf"\s+(?:dono\s+)?(?:{NO}(?: chahiye)?|avoid karna hai|mat dena)\b",
+        ALLERGEN_LIST + rf"[\s,]+(?:dono\s+)?(?:{NO}(?: chahiye)?|avoid karna hai|mat dena)\b",
         exclude,
         text,
     )
+    text = re.sub(rf"\bbina\s+{ALLERGEN_LIST}\s+ke\b", exclude, text)
+    text = re.sub(rf"{ALLERGEN_LIST}\s+ke\s+bina\b", exclude, text)
     text = re.sub(rf"\b(?:without|exclude|avoid)\s+{ALLERGEN_LIST}", exclude, text)
-    text = re.sub(rf"\bchicken {NO}(?: chahiye)?\b", "", text)
-    if re.search(rf"\b(?:{NO}|mat)\b", text):
-        return LanguageTurn(text, True, clarify=True)
+    text = re.sub(rf"\b(?:spicy|teekha|tikha)\s+{NO}(?:\s+chahiye)?\b", "mild", text)
+    ingredient = re.search(
+        rf"\b({MEAT}|onion|garlic)[\s,]+(?:{NO}|mat dena)\b|"
+        rf"\b(?:without|no) ({MEAT}|onion|garlic)\b|"
+        r"\bbina ([\w-]+(?: [\w-]+){0,2}) ke\b|\b([\w-]+) ke bina\b",
+        text,
+    )
+    hypothetical = re.search(r"\b(?:agar|unless|only if|if)\b", text)
+    if not hypothetical and not re.match(r"\s*(?:haan|han)\b", text):
+        if ingredient:
+            name = next(group for group in ingredient.groups() if group)
+            normalized = text[: ingredient.start()] + text[ingredient.end() :]
+            return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=name)
+        negative = re.search(rf"\b([a-z][\w-]*)[\s,]+(?:{NO}|mat dena)\b", text)
+        if negative and negative[1] not in NON_INGREDIENT_NEGATIONS:
+            normalized = text[: negative.start()] + text[negative.end() :]
+            return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=negative[1])
+    if uncertain_action or re.search(rf"\b(?:{NO}|mat)\b", text):
+        applicable = re.split(r"\b(?:agar|unless|only if|if)\b", text, maxsplit=1)[0]
+        return LanguageTurn(applicable, True, clarify=True)
 
     if match := re.fullmatch(rf"({NUMBER}) plates? (.+?) order kar do", " ".join(text.split())):
         return LanguageTurn(f"Order {match[2]} for {number(match[1])}", True)

@@ -152,4 +152,4 @@ jobs:
           tar -xzf "$temp/$asset" -C "$temp" gitleaks
           "$temp/gitleaks" git --redact --no-banner --log-opts=--all .
           "$temp/gitleaks" dir --redact --no-banner .
-          test -z "$(git ls-files -- ':glob:**/.env' ':glob:**/.env.*' ':!**/.env.example')"
+          test -z "$(git ls-files -- ':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example')"
