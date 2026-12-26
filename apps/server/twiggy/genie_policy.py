@@ -9,7 +9,7 @@ from twiggy.genie_provider import Payload
 from twiggy.genie_state import Action, ConversationState
 from twiggy.safety import ALLERGEN_ALIASES, diet_allows, strictest_diet
 from twiggy.schemas import CartConstraints
-from twiggy.values import PAISE_PER_RUPEE, Allergen, City, Cuisine, Diet
+from twiggy.values import MAX_RUPEES, PAISE_PER_RUPEE, Allergen, City, Cuisine, Diet
 
 APPROVALS: dict[str, Action] = {
     "yes": "approve",
@@ -50,16 +50,23 @@ SYSTEM = (
 
 CAP = re.compile(
     r"(?:\b(?:under|below|within|at most|up to|no more than|max(?:imum)?|budget(?: of| is| to)?|"
-    r"less than)\s*[:=]?\s*(?:₹\s*|rs\.?\s*|inr\s*)?"
+    r"less than|(?:don’t|don't|do not) exceed)\s*[:=]?\s*(?:₹\s*|rs\.?\s*|inr\s*)?"
     r"|(?:₹\s*|\brs\.?\s*|\binr\s*))"
-    r"(?P<amount>\d[\d,]*)(?=\s|[.!?;,]|$)(?!\s*\d)(?!\s*(?:min(?:ute)?s?\b|hours?\b|%)|\.\d)",
+    r"(?P<amount>-?[0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)"
+    r"(?=\s|[!?;]|[,.](?![0-9])|$)(?!\s*(?:min(?:ute)?s?\b|hours?\b|%))",
     re.I,
 )
-ETA = re.compile(r"\b(?:within|under|at most|in|up to)\s+(\d{1,4})\s*(?:minutes?|mins?)\b", re.I)
-DECIMAL_CAP = re.compile(
-    r"(?:₹|\brs\.?|\binr|\bbudget(?: of| is| to)?|\bunder)\s*\d+[,.]\d{1,2}\b", re.I
+ETA = re.compile(
+    r"\b(?:within|under|at most|in|up to|no more than|no later than)\s+"
+    r"([0-9]{1,8})\s*(?:minutes?|mins?)\b",
+    re.I,
 )
+IMPLICIT_ETA = re.compile(r"\bno later than ([0-9]{1,8})\s*[?!.]?$", re.I)
+WHOLE_RUPEES = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})")
 MONEY_CUE = re.compile(r"₹|\brs\.?\s*\d|\binr\b|\bbudget\b", re.I)
+REVISE_BUDGET = re.compile(
+    r"^(?:actually |please )?(?:change|set|raise|increase|lower|revise) (?:my |the )?budget to\b"
+)
 NEGATION = re.compile(
     r"\b(?:do not|don't|never|instead of|what if|if i|should i|would you|unless|only if)\b", re.I
 )
@@ -76,6 +83,8 @@ QUANTITY_WORDS = dict(
     zip("one two three four five six seven eight nine ten".split(), range(1, 11), strict=True)
 )
 QUANTITY = rf"(?:\d{{1,3}}|{'|'.join(QUANTITY_WORDS)})"
+PER_UNIT = re.compile(r"\b(?:each|per (?:person|item|dish|portion|meal|serving))\b")
+PERSON_COUNT = re.compile(rf"\bfor ({QUANTITY}) (?:people|persons|diners|guests)\b")
 ORDER_PREFIX = r"(?:please )?(?:(?:i want to |i'd like to |can you )?order(?: me)?|get me)"
 NAMED_ORDER = re.compile(rf"{ORDER_PREFIX} (?:(?P<units>{QUANTITY}) )?(?P<dish>.+)")
 SET_PORTIONS = re.compile(
@@ -268,6 +277,27 @@ def quantity_edit(text: str) -> int | Literal["increment"] | None:
     return None
 
 
+def requested_limits(text: str) -> tuple[int | None, int | None, str | None]:
+    times = [int(value) for value in ETA.findall(text)]
+    if times and (concluding := IMPLICIT_ETA.search(text)):
+        times.append(int(concluding[1]))
+    minutes = min(times, default=None)
+    amounts = [match["amount"] for match in CAP.finditer(text)]
+    issue = None
+    valid = [int(value.replace(",", "")) for value in amounts if WHOLE_RUPEES.fullmatch(value)]
+    if len(valid) != len(amounts) or (not valid and MONEY_CUE.search(text)):
+        issue = "What is your maximum total budget in whole rupees?"
+    if valid and PER_UNIT.search(text):
+        people = PERSON_COUNT.search(text)
+        if len(amounts) != 1 or people is None or "total" in text or not portion_count(people[1]):
+            return None, minutes, "What is the maximum total budget for the whole order?"
+        valid[0] *= portion_count(people[1])
+    if any(value > MAX_RUPEES for value in valid):
+        valid = [value for value in valid if value <= MAX_RUPEES]
+        issue = "What is your maximum total budget in whole rupees?"
+    return min(valid, default=None), minutes, issue
+
+
 @dataclass(frozen=True)
 class CatalogueRequest:
     query: str | None = None
@@ -400,6 +430,8 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
     if normalized in {"clear my request constraints", "reset my request constraints"}:
         state.constraints = CartConstraints()
         state.allergen_clarification = None
+        state.allergen_request = None
+        state.budget_clarification = None
         state.recommendations = []
         state.cuisine, state.min_spice, state.max_spice = None, None, None
         return "Which meal would you like to look for?"
@@ -411,18 +443,9 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.constraints.exclude_allergens = combined
         # Changing the eligible set must never silently re-number prior recommendations.
         state.recommendations = []
-    if state.allergen_clarification is not None:
-        return ALLERGEN_QUESTIONS[state.allergen_clarification]
-    cap, eta = CAP.search(normalized), ETA.search(normalized)
-    if DECIMAL_CAP.search(normalized) or (MONEY_CUE.search(normalized) and not cap):
-        return "What is your maximum total budget in whole rupees?"
+    max_total, max_eta, budget_issue = requested_limits(normalized)
     old = state.constraints
-    max_total = int(cap["amount"].replace(",", "")) if cap else None
-    max_eta = int(eta[1]) if eta else None
-    revised = max_total is not None and re.search(
-        r"\b(?:change|set|raise|increase|lower|revise) (?:my |the )?budget\b",
-        normalized,
-    )
+    revised = max_total is not None and budget_issue is None and REVISE_BUDGET.match(normalized)
     diet = next(
         (
             value
@@ -464,6 +487,14 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.min_spice, state.max_spice = None, 2
     elif re.search(r"(?<!less )(?<!more )\bspicy\b", normalized):
         state.min_spice, state.max_spice = 3, None
+    if budget_issue:
+        state.budget_clarification = budget_issue
+    elif max_total is not None:
+        state.budget_clarification = None
+    if state.allergen_clarification is not None:
+        return ALLERGEN_QUESTIONS[state.allergen_clarification]
+    if state.budget_clarification is not None:
+        return state.budget_clarification
     return None
 
 

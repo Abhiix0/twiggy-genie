@@ -1008,14 +1008,27 @@ class Runner:
         question = apply_text_constraints(
             state, FOOD_BUDGET.sub("", normalized) if uses_budget else text
         )
-        if question:
-            self.clarify(question)
-            return
         if uses_budget:
             default = self.cart["default_budget_paise"] // PAISE_PER_RUPEE
             previous = state.constraints.max_total
             state.constraints.max_total = default if previous is None else min(previous, default)
             state.recommendations = []
+        if question:
+            if state.allergen_clarification is not None and state.allergen_request is None:
+                state.allergen_request = redact(text)
+            await self.checkpoint()
+            self.clarify(question)
+            return
+        if state.allergen_request is not None:
+            original = state.allergen_request
+            state.allergen_request = None
+            state.clarification = None
+            await self.checkpoint()
+            if request := read_only_catalogue(normalize(original)):
+                await self.catalogue_turn(bridge, request)
+            else:
+                self.clarify("I saved those exclusions. Which meal should I look for?")
+            return
         if SIMILAR_ORDER.fullmatch(normalized):
             await self.order_history_turn(bridge, normalized)
             return

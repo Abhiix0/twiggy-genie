@@ -3,7 +3,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx2
 import pytest
@@ -17,12 +17,14 @@ from test_commerce import dish, headers
 from twiggy.config import Settings
 from twiggy.errors import DomainError
 from twiggy.genie_mcp import McpBridge
+from twiggy.genie_models import Conversation
 from twiggy.genie_policy import apply_text_constraints, intent_for, text_approval
 from twiggy.genie_provider import Payload, Provider, ProviderReply, synthetic_probe
 from twiggy.genie_state import ConversationState, Store
 from twiggy.main import create_app
 from twiggy.mcp_smoke import connect, mint, success
 from twiggy.models import Restaurant
+from twiggy.schemas import CartConstraints
 
 PATH = "/api/genie/conversations"
 
@@ -204,6 +206,46 @@ def test_budget_eta_and_allergens_are_separate() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "cap", "minutes"),
+    [
+        ("Under ₹600 but no more than ₹200", 200, None),
+        ("Maximum ₹200, definitely below ₹600", 200, None),
+        ("₹500 total for two", 500, None),
+        ("₹250 each for two people", 500, None),
+        ("Within 30 minutes and under ₹400", 400, 30),
+        ("Under ₹500 and within 20 minutes", 500, 20),
+        ("Within 45 minutes, preferably no later than 25", None, 25),
+        ("Don't exceed ₹300 even if my profile says ₹500", 300, None),
+        ("Under ₹2,000", 2000, None),
+        ("₹2,001 total", 2001, None),
+        ("Budget is ₹0", 0, None),
+        ("₹1,00,000", 100_000, None),
+    ],
+)
+def test_compound_limits_keep_the_strictest_total(
+    text: str, cap: int | None, minutes: int | None
+) -> None:
+    state = ConversationState()
+    assert apply_text_constraints(state, text) is None
+    assert (state.constraints.max_total, state.constraints.max_eta_minutes) == (cap, minutes)
+
+
+def test_budget_revision_and_ambiguous_units_require_a_new_total() -> None:
+    state = ConversationState()
+    assert apply_text_constraints(state, "Under ₹200 and within 25 minutes") is None
+    assert apply_text_constraints(state, "Under ₹600") is None
+    assert state.constraints.max_total == 200
+    assert apply_text_constraints(state, "Actually change my budget to ₹450") is None
+    assert state.constraints.max_total == 450 and state.constraints.max_eta_minutes == 25
+    assert apply_text_constraints(state, "Under ₹299.50 and dairy-free")
+    assert apply_text_constraints(state, "Make it three")
+    assert state.constraints.max_total == 450 and state.constraints.exclude_allergens == ["dairy"]
+    assert apply_text_constraints(state, "₹250 each")
+    assert apply_text_constraints(state, "₹299 total") is None
+    assert state.constraints.max_total == 299
+
+
+@pytest.mark.parametrize(
     ("text", "referential"),
     [
         ("Order vegetarian food that arrives within 25 minutes", False),
@@ -254,6 +296,59 @@ def test_ambiguous_allergens_pause_and_preserve_known_exclusions() -> None:
     assert apply_text_constraints(state, "I am allergic to sesame")
     assert apply_text_constraints(state, "egg") is None
     assert set(state.constraints.exclude_allergens) == {"dairy", "peanut", "tree_nut", "soy", "egg"}
+
+
+def test_clarification_persists_complete_policy_with_provider_disabled(
+    database_url: SecretStr, db: Engine
+) -> None:
+    async def workflow() -> None:
+        async with server(database_url, None, genie_provider_mode="disabled") as http:
+            token = await mint(http, city="Hyderabad", diet="nonveg", allergens=[], budget=500)
+            identifier = await new_conversation(http, token)
+            auth = headers(token)
+            original = "Find Jain food without nuts under ₹100 within 25 minutes."
+            asked = await stream(http, token, identifier, original)
+            assert "tree nuts" in payload(asked, "clarification_required")["question"]
+            with Session(db) as session:
+                row = session.get(Conversation, UUID(identifier))
+                assert row is not None
+                state = ConversationState.model_validate(row.state)
+                assert state.allergen_request == original
+                assert (state.constraints.diet, state.constraints.max_total) == ("jain", 100)
+                assert state.constraints.max_eta_minutes == 25
+            resumed = await stream(http, token, identifier, "Both.")
+            assert all(
+                card["jain_friendly"]
+                and card["price_paise"] <= 10_000
+                and card["eta_minutes"] <= 25
+                and not {"peanut", "tree_nut"} & set(card["allergens"])
+                for card in payload(resumed, "recommendations")["items"]
+            )
+            for text in (
+                "Show me biryani restaurants",
+                "Add the first one",
+                "Order this",
+                "Yes",
+                "Order something spicy",
+            ):
+                events = await stream(http, token, identifier, text)
+                assert not {"cart_updated", "confirmation_required", "order_placed"} & {
+                    event["type"] for event in events
+                }
+            assert (await http.get("/api/cart", headers=auth)).json()["items"] == []
+            assert (await http.get("/api/orders", headers=auth)).json()["total_count"] == 0
+            history = (await http.get(f"{PATH}/{identifier}", headers=auth)).json()
+            assert history["conversation"]["constraints"] == {
+                "diet": "jain",
+                "max_total": 100,
+                "max_eta_minutes": 25,
+                "exclude_allergens": ["peanut", "tree_nut"],
+            }
+            await stream(http, token, identifier, "Reset my request constraints")
+            history = (await http.get(f"{PATH}/{identifier}", headers=auth)).json()
+            assert history["conversation"]["constraints"] == CartConstraints().model_dump()
+
+    asyncio.run(workflow())
 
 
 def test_compound_guards_apply_to_search_cart_and_checkout(

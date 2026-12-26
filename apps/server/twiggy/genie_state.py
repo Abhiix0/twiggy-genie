@@ -49,6 +49,8 @@ class ConversationState(BaseModel):
     constraints: CartConstraints = Field(default_factory=CartConstraints)
     clarification: str | None = None
     allergen_clarification: Literal["nuts", "label"] | None = None
+    allergen_request: str | None = None
+    budget_clarification: str | None = None
     pending: Pending | None = None
     approval_outcome: str | None = None
     last_order_id: UUID | None = None
