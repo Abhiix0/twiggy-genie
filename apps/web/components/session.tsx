@@ -14,8 +14,9 @@ type CartChange =
 type SessionContext = {
   phase: Phase; profile: Profile | null; cart: Cart | null; cartError: string;
   issue: string; configured: boolean; pending: boolean; sheetOpen: boolean;
+  sessionStep: string; hasSession: boolean;
   setSheetOpen: (open: boolean) => void; setProfile: (profile: Profile) => void;
-  reloadSession: () => Promise<Phase>; reloadCart: () => Promise<Cart | null>;
+  reloadSession: (signal?: AbortSignal) => Promise<Phase>; reloadCart: () => Promise<Cart | null>;
   acceptCart: (cart: Cart) => void; mutateCart: (change: CartChange) => Promise<Cart | null>;
   reorder: (items: Line[]) => Promise<void>;
   logout: () => Promise<void>; notify: (message: string) => void;
@@ -37,6 +38,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<Cart | null>(null);
   const [cartError, setCartError] = useState("");
   const [issue, setIssue] = useState("");
+  const [sessionStep, setSessionStep] = useState("Checking your session…");
+  const [hasSession, setHasSession] = useState(false);
   const [pending, setPending] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -44,6 +47,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const generation = useRef(0);
   const latest = useRef<Cart | null>(null);
   const lock = useRef(false);
+  const sessionFlight = useRef<{ controller: AbortController; signal: AbortSignal; result: Promise<Phase> } | null>(null);
 
   const acceptCart = useCallback((next: Cart) => {
     if (!latest.current || latest.current.cart_id !== next.cart_id || latest.current.version <= next.version) {
@@ -76,47 +80,78 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setDraft("");
   }, []);
 
-  const reloadSession = useCallback(async () => {
+  const reloadSession = useCallback((caller?: AbortSignal): Promise<Phase> => {
+    if (sessionFlight.current && !sessionFlight.current.signal.aborted) return sessionFlight.current.result;
+    const controller = new AbortController();
+    const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
     reset();
     setIssue("");
     setPhase("loading");
+    setSessionStep("Checking your session…");
     const scope = generation.current;
-    let next: Phase = "guest";
-    try {
-      const response = await request("/api/session");
-      const session = await response.json() as { configured: boolean; signedIn: boolean };
-      if (scope !== generation.current) return "guest";
-      setConfigured(session.configured);
-      if (session.signedIn) {
-        const profile = await api<Profile>("profile");
-        if (scope !== generation.current) return "guest";
-        setProfileState(profile);
-        next = "ready";
-        void reloadCart();
+    const active = () => scope === generation.current && !signal.aborted;
+    const result = (async (): Promise<Phase> => {
+      let next: Phase = "guest";
+      try {
+        const response = await request("/api/session", { signal });
+        const session = await response.json() as { configured: boolean; signedIn: boolean };
+        if (!active()) return "guest";
+        setConfigured(session.configured);
+        setHasSession(session.signedIn);
+        if (session.signedIn) {
+          setSessionStep("Getting your food plan ready…");
+          let plan: Profile;
+          try {
+            plan = await api<Profile>("profile", { signal });
+          } catch (error) {
+            if (!active() || !(error instanceof ApiError) || ![0, 502, 503, 504].includes(error.status) ||
+              error.code === "BACKEND_NOT_CONFIGURED") throw error;
+            setSessionStep("Waking up the kitchen…");
+            await api<{ status: string }>("readiness", { signal });
+            if (!active()) return "guest";
+            setSessionStep("Almost ready!");
+            plan = await api<Profile>("profile", { signal });
+          }
+          if (!active()) return "guest";
+          setProfileState(plan);
+          next = "ready";
+          void reloadCart();
+        }
+      } catch (error) {
+        if (!active()) return "guest";
+        if (error instanceof ApiError && error.code === "PROFILE_REQUIRED") next = "onboarding";
+        else if (error instanceof ApiError && error.status === 401) setHasSession(false);
+        else {
+          next = "error";
+          setIssue(errorText(error));
+        }
       }
-    } catch (error) {
-      if (scope !== generation.current) return "guest";
-      if (error instanceof ApiError && error.code === "PROFILE_REQUIRED") next = "onboarding";
-      else if (!(error instanceof ApiError && error.status === 401)) {
-        next = "error";
-        setIssue(errorText(error));
+      if (active()) setPhase(next);
+      return next;
+    })().finally(() => {
+      if (sessionFlight.current?.controller === controller) sessionFlight.current = null;
+      if (signal.aborted && scope === generation.current) {
+        setPhase("error");
+        setIssue("Session loading was interrupted. Try again to resume.");
       }
-    }
-    setPhase(next);
-    return next;
+    });
+    sessionFlight.current = { controller, signal, result };
+    return result;
   }, [reloadCart, reset]);
 
   useEffect(() => {
     const controller = new AbortController();
     const id = window.setTimeout(() => void reloadSession(), 0);
     const expired = () => {
+      sessionFlight.current?.controller.abort();
       reset();
+      setHasSession(false);
       setPhase("guest");
       setNotice("Your session expired. Sign in to continue.");
       router.replace("/login");
     };
     window.addEventListener("twiggy-session-expired", expired, { signal: controller.signal });
-    return () => { window.clearTimeout(id); controller.abort(); };
+    return () => { window.clearTimeout(id); controller.abort(); sessionFlight.current?.controller.abort(); };
   }, [reloadSession, reset, router]);
 
   useEffect(() => {
@@ -181,6 +216,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const logout = async () => {
     await sessionAction("logout");
+    sessionFlight.current?.controller.abort();
+    setHasSession(false);
     reset();
     setPhase("loading");
     window.location.replace("/login");
@@ -214,7 +251,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  return <Context.Provider value={{ phase, profile, cart, cartError, issue, configured, pending, sheetOpen,
+  return <Context.Provider value={{ phase, profile, cart, cartError, issue, configured, pending, sheetOpen, sessionStep, hasSession,
     setSheetOpen, setProfile, reloadSession, reloadCart, acceptCart, mutateCart, reorder, logout, notify: setNotice, draft, setDraft }}>
     {children}
     {notice && <div className="toast" role="status">{notice}<button className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice("")}>×</button></div>}

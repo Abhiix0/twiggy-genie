@@ -112,6 +112,76 @@ test("signup, profile, sign-out and login through the Supabase adapter", async (
   await expect(page.getByText("₹700 / order")).toBeVisible();
 });
 
+test("valid signup survives a 50-second readiness delay without resubmitting credentials", async ({ page }) => {
+  let submits = 0;
+  let probes = 0;
+  let profiles = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/session" && request.method() === "POST") submits += 1;
+  });
+  await page.route("**/api/commerce/profile", async (route) => {
+    if (route.request().method() === "GET" && profiles++ === 0) {
+      await route.fulfill({ status: 503, json: { error: { code: "CONNECTION_INTERRUPTED", message: "Backend starting" } } });
+    } else await route.continue();
+  });
+  await page.route("**/api/commerce/readiness", async (route) => {
+    probes += 1;
+    await new Promise((resolve) => setTimeout(resolve, 50_000));
+    await route.continue();
+  });
+  await page.goto("/signup");
+  await page.getByLabel("Email address").fill(`cold-${crypto.randomUUID()}@example.invalid`);
+  await page.getByLabel("Password").fill(crypto.randomUUID());
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByText("Waking up the kitchen…", { exact: true })).toBeVisible();
+  await screenshot(page, "p083-kitchen-waking");
+  await expect(page.getByRole("heading", { name: "Set up your food plan" })).toBeVisible({ timeout: 65_000 });
+  expect(submits).toBe(1);
+  expect(probes).toBe(1);
+  expect(profiles).toBe(2);
+});
+
+test("readiness failure preserves the signed-in cookie and Retry restores onboarding", async ({ page }) => {
+  let profiles = 0;
+  let probes = 0;
+  await page.route("**/api/commerce/profile", async (route) => {
+    if (route.request().method() === "GET" && profiles++ === 0) {
+      await route.fulfill({ status: 503, json: { error: { code: "CONNECTION_INTERRUPTED" } } });
+    } else await route.continue();
+  });
+  await page.route("**/api/commerce/readiness", async (route) => {
+    probes += 1;
+    await route.fulfill({ status: 503, json: { error: { code: "BACKEND_STARTUP_TIMEOUT", message: "The kitchen is taking longer than expected." } } });
+  });
+  await page.goto("/signup");
+  await page.getByLabel("Email address").fill(`retry-${crypto.randomUUID()}@example.invalid`);
+  await page.getByLabel("Password").fill(crypto.randomUUID());
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("alert").filter({hasText: "The kitchen is taking longer than expected."})).toBeVisible();
+  expect((await (await page.request.get("/api/session")).json()).signedIn).toBe(true);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "Set up your food plan" })).toBeVisible();
+  expect(probes).toBe(1);
+});
+
+test("invalid credentials do not wake the commerce backend or retry sign-in", async ({ page }) => {
+  let submits = 0;
+  let probes = 0;
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/session" && request.method() === "POST") submits++;
+    if (path === "/api/commerce/readiness") probes++;
+  });
+  await page.goto("/login");
+  await page.getByLabel("Email address").fill(`missing-${crypto.randomUUID()}@example.invalid`);
+  await page.getByLabel("Password").fill(crypto.randomUUID());
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("alert").filter({hasText: "Sign-in failed"})).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeEnabled();
+  expect(submits).toBe(1);
+  expect(probes).toBe(0);
+});
+
 test("real discovery, menu, cart, checkout and cancellable order", async ({ page }) => {
   await onboard(page);
   await openRestaurant(page);

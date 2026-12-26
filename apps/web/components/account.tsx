@@ -8,34 +8,40 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, api, errorText, sessionAction } from "../lib/api";
 import { allergenLabels, cities, diets, type Allergen, type City, type Profile } from "../lib/commerce";
 import { useSession } from "./session";
-import { ActionLink, GenieArt, Notice, Pending, Protected } from "./ui";
+import { ActionLink, GenieArt, KitchenLoading, Notice, Protected } from "./ui";
 
 export function AuthPage({ signup = false, verificationFailed = false }: { signup?: boolean; verificationFailed?: boolean }) {
-  const { phase, configured, reloadSession, issue } = useSession();
+  const { phase, configured, reloadSession, issue, sessionStep, hasSession } = useSession();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(verificationFailed ? "Verification could not be completed. Try signing in again." : "");
   const [checkEmail, setCheckEmail] = useState(false);
+  const submitFlight = useRef<AbortController | null>(null);
+  useEffect(() => () => submitFlight.current?.abort(), []);
   useEffect(() => {
     if (phase === "ready") router.replace("/");
     if (phase === "onboarding") router.replace("/onboarding");
   }, [phase, router]);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submitFlight.current) return;
+    const controller = new AbortController();
+    submitFlight.current = controller;
     const data = new FormData(event.currentTarget);
     setBusy(true); setProblem("");
     try {
       const result = await sessionAction(signup ? "signup" : "login", {
         email: String(data.get("email")), password: String(data.get("password")),
-      });
+      }, controller.signal);
       if (result.signedIn) {
-        const next = await reloadSession();
-        if (next !== "ready" && next !== "onboarding") setProblem("Sign-in could not restore your session. Please try again.");
+        const next = await reloadSession(controller.signal);
+        if (!controller.signal.aborted && next === "guest") setProblem("Sign-in could not restore your session. Please try again.");
       } else setCheckEmail(true);
-    } catch (error) { setProblem(errorText(error)); }
-    finally { setBusy(false); }
+    } catch (error) { if (!controller.signal.aborted) setProblem(errorText(error)); }
+    finally { submitFlight.current = null; if (!controller.signal.aborted) setBusy(false); }
   };
-  if (phase === "loading") return <Pending label="Checking session" />;
+  if (phase === "loading") return <KitchenLoading message={sessionStep} />;
+  if (phase === "error" && hasSession) return <KitchenLoading message={issue} retry={() => void reloadSession()} />;
   return <section className="auth-layout">
     <div className="auth-visual"><GenieArt size={270} /><h1>Your wish, my dish.</h1><p>Find something you’ll love, with your preferences in mind.</p></div>
     <div className="panel auth-panel">
@@ -47,7 +53,7 @@ export function AuthPage({ signup = false, verificationFailed = false }: { signu
         <form className="stack" onSubmit={(event) => void submit(event)}>
           <label>Email address<input type="email" name="email" autoComplete="email" maxLength={254} required /></label>
           <label>Password<input type="password" name="password" autoComplete={signup ? "new-password" : "current-password"} minLength={signup ? 6 : 1} maxLength={256} required /></label>
-          <button className="button primary stretch" disabled={busy || !configured}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}<ArrowRight size={18} /></button>
+          <button className="button primary stretch" disabled={busy || !configured}>{busy ? (signup ? "Creating your account…" : "Signing you in…") : signup ? "Create account" : "Sign in"}<ArrowRight size={18} /></button>
         </form>}
       <Link href={signup ? "/login" : "/signup"}>{signup ? "Already have an account? Sign in" : "New to Twiggy? Create an account"}</Link>
     </div>

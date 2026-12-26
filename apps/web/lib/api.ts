@@ -38,8 +38,8 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
   return response.status === 204 || !response.headers.get("content-type") ? undefined as T : response.json();
 }
 
-export async function sessionAction(action: string, values?: { email: string; password: string }) {
-  const response = await request("/api/session", { method: "POST", body: { action, ...values } });
+export async function sessionAction(action: string, values?: { email: string; password: string }, signal?: AbortSignal) {
+  const response = await request("/api/session", { method: "POST", body: { action, ...values }, signal });
   return response.json() as Promise<{ signedIn: boolean }>;
 }
 

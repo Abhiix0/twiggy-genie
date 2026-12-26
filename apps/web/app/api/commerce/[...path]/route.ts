@@ -1,4 +1,4 @@
-import { backendOrigin } from "../../../../lib/backend";
+import { backendOrigin, waitForBackend } from "../../../../lib/backend";
 import { authClient, failure, privateHeaders, sameOrigin } from "../../../../lib/session-server";
 
 export const maxDuration = 150;
@@ -6,6 +6,7 @@ export const maxDuration = 150;
 const id = "[a-zA-Z0-9-]{1,64}";
 const routes: [RegExp, string[]][] = [
   [/^profile$/, ["GET", "PATCH"]],
+  [/^readiness$/, ["GET"]],
   [new RegExp("^restaurants(?:/" + id + "/menu)?$"), ["GET"]],
   [/^cart$/, ["GET", "DELETE"]],
   [/^cart\/(?:items|replace|preview|confirm)$/, ["POST"]],
@@ -38,6 +39,11 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
     if (process.env.VERCEL_ENV === "production" && !origin.startsWith("https:")) {
       return failure(503, "BACKEND_NOT_CONFIGURED", "Set the HTTPS commerce backend origin.");
     }
+    if (route === "readiness") {
+      return await waitForBackend(origin, request.signal)
+        ? Response.json({ status: "ready" }, { headers: privateHeaders })
+        : failure(503, "BACKEND_STARTUP_TIMEOUT", "The kitchen is taking longer than expected.");
+    }
     const target = new URL("/api/" + route + requestUrl.search, origin);
     const body = request.method === "GET" || !request.body ? undefined : await request.text();
     if (body && body.length > 16_384) return failure(413, "INPUT_TOO_LARGE", "This request is too large.");
@@ -55,6 +61,10 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(sse ? 150_000 : 12_000)]),
     });
     const contentType = upstream.headers.get("content-type");
+    if (request.method === "GET" && upstream.ok && !contentType?.includes("application/json")) {
+      await upstream.body?.cancel();
+      return failure(503, "CONNECTION_INTERRUPTED", "The kitchen is temporarily unavailable. Try again.");
+    }
     const turnId = upstream.headers.get("x-turn-id");
     const retryAfter = upstream.headers.get("retry-after");
     return new Response(upstream.body, {

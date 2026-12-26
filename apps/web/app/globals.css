@@ -183,6 +183,13 @@ legend { padding-inline: 6px; font-weight: 700; }
 .choice-grid .check-option:has(input:checked) { background: #eee5ff; border-color: #9b7ddd; color: #432487; }
 .profile-layout, .auth-layout { width: min(1050px, 100%); margin: 20px auto 0; display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(230px, 1fr); align-items: start; gap: 20px; }
 .auth-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+.kitchen-loading { display: grid; justify-items: center; align-content: center; gap: 14px; min-height: 310px; padding: 26px 18px; margin: 18px auto; width: min(600px, 100%); border-radius: var(--card); background: var(--lavender); color: #3e265f; text-align: center; }
+.kitchen-loading h2 { margin: 0; }
+.kitchen-mascot { position: relative; }
+.kitchen-mascot .genie-art { animation: genie-float 4s ease-in-out infinite; }
+.kitchen-mascot > svg { position: absolute; color: var(--primary-strong); inset: 15% 0 auto auto; }
+.kitchen-mascot > svg:last-child { inset: auto auto 25% 0; }
+@keyframes genie-float { 50% { transform: translateY(-6px); } }
 .onboarding-layout { grid-template-columns: minmax(0, 1.65fr) minmax(230px, 1fr); padding: clamp(13px, 3vw, 30px); border-radius: 29px;
   background: radial-gradient(ellipse at 100% 28%, #8655dd 0%, transparent 57%), linear-gradient(140deg, #592cb9, #6d3ac8); }
 .onboarding-art { padding: clamp(12px, 3vw, 28px) 4px; align-self: start; position: sticky; top: 24px; color: white; min-width: 0; }

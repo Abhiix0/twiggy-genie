@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Clock3, Leaf, Plus, ShieldCheck, ShoppingBag, Star, Utensils, X } from "lucide-react";
+import { ArrowRight, Clock3, Leaf, Plus, ShieldCheck, ShoppingBag, Sparkles, Star, Utensils, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -18,6 +18,14 @@ export function Pending({ label = "Loading" }: { label?: string }) {
   return <div className="skeleton-grid" role="status" aria-label={label}>{[1, 2, 3].map((i) => <div key={i} className="skeleton" />)}</div>;
 }
 
+export function KitchenLoading({ message, retry }: { message: string; retry?: () => void }) {
+  return <section className="kitchen-loading">
+    <div className="kitchen-mascot" aria-hidden="true"><GenieArt size={180} /><Sparkles size={26} /><Sparkles size={15} /></div>
+    <h2 role={retry ? "alert" : "status"}>{message}</h2>
+    {retry && <button className="button secondary" onClick={retry}>Try again</button>}
+  </section>;
+}
+
 export function PanelEmpty({ title, children, art }: { title: string; children?: ReactNode; art?: ReactNode }) {
   return <section className="panel empty">{art ?? <div className="icon-tile"><ShoppingBag size={22} /></div>}<h2>{title}</h2>{children}</section>;
 }
@@ -28,13 +36,15 @@ export function Notice({ message, retry }: { message: string; retry?: () => void
 }
 
 export function Protected({ children, onboarding = false }: { children: ReactNode; onboarding?: boolean }) {
-  const { phase, issue, reloadSession } = useSession();
+  const { phase, issue, reloadSession, sessionStep, hasSession } = useSession();
   const router = useRouter();
   useEffect(() => {
     if (phase === "guest") router.replace("/login");
     else if (phase === "onboarding" && !onboarding) router.replace("/onboarding");
   }, [phase, onboarding, router]);
-  if (phase === "error") return <Notice message={issue} retry={() => void reloadSession()} />;
+  if (phase === "error") return hasSession ? <KitchenLoading message={issue} retry={() => void reloadSession()} /> :
+    <Notice message={issue} retry={() => void reloadSession()} />;
+  if (phase === "loading" && hasSession) return <KitchenLoading message={sessionStep} />;
   if (phase !== "ready" && !(phase === "onboarding" && onboarding)) return <Pending />;
   return children;
 }

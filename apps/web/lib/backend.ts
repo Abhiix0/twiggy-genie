@@ -45,3 +45,32 @@ export async function backendIsHealthy(
     return false;
   }
 }
+
+export async function waitForBackend(origin: string, signal: AbortSignal, request = fetch, budgetMs = 72_000) {
+  const url = new URL("/api/ready", backendOrigin(origin));
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(budgetMs)]);
+  let delay = 400;
+  while (!budget.aborted) {
+    try {
+      const response = await request(url, {
+        cache: "no-store", redirect: "error",
+        signal: AbortSignal.any([budget, AbortSignal.timeout(12_000)]),
+      });
+      if (response.ok && response.headers.get("content-type")?.includes("application/json")) {
+        const body: unknown = await response.json();
+        if (typeof body === "object" && body !== null && "status" in body && body.status === "ready") return true;
+      } else if (!response.ok && ![408, 502, 503, 504].includes(response.status)) return false;
+      if (!response.bodyUsed) await response.body?.cancel();
+    } catch {
+      // A spin-up can interrupt a probe before HTTP headers arrive.
+    }
+    await new Promise<void>((resolve) => {
+      if (budget.aborted) { resolve(); return; }
+      const done = () => { clearTimeout(timer); budget.removeEventListener("abort", done); resolve(); };
+      const timer = setTimeout(done, delay);
+      budget.addEventListener("abort", done, { once: true });
+    });
+    delay = Math.min(delay * 2, 4_000);
+  }
+  return false;
+}
