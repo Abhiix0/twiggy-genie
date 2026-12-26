@@ -117,6 +117,10 @@ em { font-style: normal; color: var(--primary-strong); }
 .search-field input:focus-visible { outline-offset: 0; }
 .filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(142px, 1fr)); align-items: end; gap: 10px; padding: 10px 4px 3px; }
 .filter-fields label { font-size: .8rem; }
+.filter-fields[hidden] { display: none; }
+.filter-allergens { grid-column: 1 / -1; min-width: 0; }
+.filter-chips { flex-wrap: wrap; padding: 8px 4px 0; }
+.catalogue-skeleton { min-height: 224px; background: linear-gradient(100deg, var(--surface), var(--lavender), var(--surface)); background-size: 220% 100%; animation: shimmer 1.5s ease-in-out infinite; }
 .card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
 .dish-card, .restaurant-card { overflow: hidden; }
 .food-image { position: relative; display: grid; place-items: center; background: #ede0fc; color: #623db9; aspect-ratio: 1.75; min-width: 0; overflow: hidden; }

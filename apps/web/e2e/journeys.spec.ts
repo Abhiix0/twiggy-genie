@@ -2,6 +2,96 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import manifest from "../public/food/manifest.json" with { type: "json" };
 import { addFirst, onboard, openRestaurant, screenshot, send } from "./support";
+import { cuisines, type Page as CataloguePage, type Restaurant } from "../lib/commerce";
+
+test("catalogue filters intersect and survive refresh, pagination and menu navigation", async ({ page }) => {
+  await onboard(page);
+  const catalogue = (cuisine?: string) => page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === "/api/commerce/restaurants" &&
+      (cuisine === undefined || url.searchParams.get("cuisine") === cuisine);
+  });
+  for (const cuisine of cuisines) {
+    const pending = catalogue(cuisine);
+    const button = page.getByRole("button", { name: cuisine, exact: true });
+    await button.click();
+    const results: CataloguePage<Restaurant> = await (await pending).json();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("heading", { name: cuisine, exact: true })).toBeVisible();
+    await expect(page.getByText(`${results.total_count} restaurants`, { exact: true })).toBeVisible();
+    expect(results.items.every((item) => item.cuisine === cuisine)).toBe(true);
+  }
+  const all = catalogue();
+  await page.getByRole("button", { name: "Show all cuisines" }).click();
+  await all;
+  const second = catalogue();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  expect(new URL((await second).url()).searchParams.get("offset")).toBe("8");
+  await expect(page.getByText("Page 2", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Page 2", { exact: true })).toBeVisible();
+  const upcoming = catalogue("North Indian");
+  await page.getByRole("button", { name: "North Indian", exact: true }).click();
+  expect(new URL((await upcoming).url()).searchParams.get("offset")).toBe("0");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByLabel("Diet", { exact: true }).selectOption("veg");
+  await page.getByLabel("Maximum dish price (₹)").fill("500");
+  await page.getByLabel("Minimum dish rating").fill("3");
+  await page.getByLabel("Maximum ETA (min)").fill("90");
+  await page.getByLabel("Spice", { exact: true }).selectOption("medium");
+  const matched = catalogue("North Indian");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  const combined = await matched;
+  const data: CataloguePage<Restaurant> = await combined.json();
+  expect(data.items.length).toBeGreaterThan(0);
+  for (const item of data.items) for (const dish of item.matching_dishes) {
+    expect(dish.veg_type).toBe("veg");
+    expect(dish.allergens).not.toContain("peanut");
+    expect(dish.price_paise).toBeLessThanOrEqual(50000);
+    expect(dish.rating).toBeGreaterThanOrEqual(3);
+    expect(dish.spice_level).toBeGreaterThanOrEqual(2);
+    expect(dish.spice_level).toBeLessThanOrEqual(3);
+  }
+  const menu = page.waitForResponse((response) => response.ok() && new URL(response.url()).pathname.endsWith("/menu"));
+  await page.getByRole("link", { name: /^View menu for/ }).first().click();
+  const menuQuery = new URL((await menu).url()).searchParams;
+  expect(menuQuery.get("max_price")).toBe("500");
+  expect(menuQuery.get("min_dish_rating")).toBe("3");
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Clear Maximum price 500" })).toBeVisible();
+  await screenshot(page, "p083-discovery-1440");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await screenshot(page, "p083-discovery-390");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByLabel("Maximum dish price (₹)").fill("1");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "No matching restaurants" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear all filters" }).click();
+  await expect(page.getByRole("heading", { name: "Nearby restaurants" })).toBeVisible();
+});
+
+test("rapid cuisine selection suppresses an older response and Pune biryani is empty", async ({ page }) => {
+  await onboard(page, { city: "Pune" });
+  await expect(page.getByRole("link", { name: /^View menu for/ }).first()).toBeVisible();
+  let release: () => void = () => {};
+  const delay = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/api\/commerce\/restaurants\?/, async (route) => {
+    if (new URL(route.request().url()).searchParams.get("cuisine") === "Biryani") await delay;
+    await route.continue().catch(() => {});
+  });
+  const pending = page.waitForRequest((request) => new URL(request.url()).searchParams.get("cuisine") === "Biryani");
+  await page.getByRole("button", { name: "Biryani", exact: true }).click();
+  await pending;
+  await expect(page.getByRole("link", { name: /^View menu for/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "North Indian", exact: true }).click();
+  release();
+  await expect(page.getByRole("button", { name: "North Indian", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("link", { name: /^View menu for/ }).first()).toBeVisible();
+  const empty = page.waitForResponse((response) => response.ok() && new URL(response.url()).searchParams.get("cuisine") === "Biryani");
+  await page.getByRole("button", { name: "Biryani", exact: true }).click();
+  expect((await (await empty).json()).total_count).toBe(0);
+  await expect(page.getByRole("heading", { name: "No matching restaurants" })).toBeVisible();
+});
 
 test("signup, profile, sign-out and login through the Supabase adapter", async ({ page }) => {
   const { email, password } = await onboard(page);

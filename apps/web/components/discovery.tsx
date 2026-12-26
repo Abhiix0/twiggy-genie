@@ -2,9 +2,10 @@
 
 import { ArrowLeft, ArrowRight, Clock3, Filter, MapPin, Search, Sparkles, Star } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { api, errorText, query } from "../lib/api";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { api, errorText } from "../lib/api";
+import { catalogueFilters, catalogueHref, catalogueOffset, catalogueQuery } from "../lib/catalogue-filters";
 import { allergenLabels, cuisines, diets, inr, minutes, statusText, type Menu, type Order, type Page, type Restaurant } from "../lib/commerce";
 import { CartPanel } from "./cart-panel";
 import { useSession } from "./session";
@@ -62,75 +63,103 @@ function ActiveOrder() {
     <p>{statusText[order.status]} · {minutes(order.remaining_minutes)} left</p><ActionLink href={"/orders/" + order.order_id}>Track order</ActionLink></aside>;
 }
 
-type Filters = { text: string; diet: string; price: string; rating: string; eta: string; spice: string };
-const emptyFilters: Filters = { text: "", diet: "", price: "", rating: "", eta: "", spice: "" };
+const filterLabels: Record<string, string> = {
+  query: "Search", diet: "Diet", max_price: "Maximum price", min_rating: "Restaurant rating",
+  min_dish_rating: "Dish rating", max_eta_minutes: "Maximum ETA", spice: "Spice", exclude_allergens: "Avoid",
+};
 
-function FilterBar({ apply, menu = false }: { apply: (values: Filters) => void; menu?: boolean }) {
+function FilterBar({ filters, apply, reset, menu = false }: {
+  filters: URLSearchParams; apply: (values: URLSearchParams) => void; reset: () => void; menu?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const values = new FormData(event.currentTarget);
-    apply({ text: String(values.get("text") ?? "").trim(), diet: String(values.get("diet") ?? ""),
-      price: String(values.get("price") ?? ""), rating: String(values.get("rating") ?? ""),
-      eta: String(values.get("eta") ?? ""), spice: String(values.get("spice") ?? "") });
+    const values = new URLSearchParams(filters);
+    for (const key of Object.keys(filterLabels)) {
+      if (menu && key === "min_rating") continue;
+      values.delete(key);
+    }
+    for (const [key, value] of new FormData(event.currentTarget)) values.append(key, String(value));
+    apply(values);
   };
+  const active = [...filters].filter(([key]) => key !== "cuisine" && !(menu && key === "min_rating"));
   return <form className="panel filter-bar" onSubmit={submit}>
     <div className="row search-row">
-      <label className="search-field"><Search size={19} /><input name="text" aria-label={menu ? "Search the menu" : "Search restaurants and dishes"}
-        placeholder={menu ? "Search the menu" : "Search restaurants or dishes"} maxLength={120} /></label>
+      <label className="search-field"><Search size={19} /><input key={filters.get("query")} name="query" aria-label={menu ? "Search the menu" : "Search restaurants and dishes"}
+        defaultValue={filters.get("query") ?? ""} placeholder={menu ? "Search the menu" : "Search restaurants or dishes"} maxLength={120} /></label>
       <button type="button" className="button secondary small" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Filter size={16} /> Filters</button>
       <button className="button primary small">Search</button>
     </div>
-    <div className="filter-fields" hidden={!expanded}>
-      <label>Diet<select name="diet" defaultValue=""><option value="">My profile</option>{Object.entries(diets).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-      <label>Maximum dish price (₹)<input name="price" type="number" min="0" max="1000000000" step="1" /></label>
-      <label>{menu ? "Minimum dish rating" : "Minimum restaurant rating"}<input name="rating" type="number" min="0" max="5" step="0.1" /></label>
-      <label>Maximum ETA (min)<input name="eta" type="number" min="0" max="100000" step="1" /></label>
-      {menu && <label>Spice<select name="spice" defaultValue=""><option value="">Any level</option><option value="mild">Mild (0–1)</option><option value="medium">Medium (2–3)</option><option value="spicy">Spicy (4–5)</option></select></label>}
-      <button type="reset" className="text-button" onClick={() => apply(emptyFilters)}>Reset filters</button>
+    <div key={filters.toString()} className="filter-fields" hidden={!expanded}>
+      <label>Diet<select name="diet" defaultValue={filters.get("diet") ?? ""}><option value="">My profile</option>{Object.entries(diets).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      <label>Maximum dish price (₹)<input name="max_price" defaultValue={filters.get("max_price") ?? ""} type="number" min="0" max="1000000000" step="1" /></label>
+      {!menu && <label>Minimum restaurant rating<input name="min_rating" defaultValue={filters.get("min_rating") ?? ""} type="number" min="0" max="5" step="any" /></label>}
+      <label>Minimum dish rating<input name="min_dish_rating" defaultValue={filters.get("min_dish_rating") ?? ""} type="number" min="0" max="5" step="any" /></label>
+      <label>Maximum ETA (min)<input name="max_eta_minutes" defaultValue={filters.get("max_eta_minutes") ?? ""} type="number" min="0" max="100000" step="1" /></label>
+      <label>Spice<select name="spice" defaultValue={filters.get("spice") ?? ""}><option value="">Any level</option><option value="mild">Mild (0–1)</option><option value="medium">Medium (2–3)</option><option value="spicy">Spicy (4–5)</option></select></label>
+      <fieldset className="filter-allergens"><legend>Additional listed allergens to avoid</legend><div className="choice-grid">{Object.entries(allergenLabels).map(([key, label]) =>
+        <label className="check-option" key={key}><input name="exclude_allergens" type="checkbox" value={key} defaultChecked={filters.getAll("exclude_allergens").includes(key)} />{label}</label>)}</div></fieldset>
+      <button type="button" className="text-button" onClick={reset}>Reset filters</button>
     </div>
+    {active.length > 0 && <div className="row filter-chips" aria-label="Active filters">{active.map(([key, value]) => {
+      const shown = key === "diet" ? diets[value as keyof typeof diets] : key === "exclude_allergens" ? allergenLabels[value as keyof typeof allergenLabels] : value;
+      return <button key={`${key}-${value}`} type="button" className="chip purple-chip" aria-label={`Clear ${filterLabels[key]} ${shown}`} onClick={() => {
+        const next = new URLSearchParams(filters); next.delete(key, value); apply(next);
+      }}>{filterLabels[key]} {shown} ×</button>;
+    })}</div>}
   </form>;
 }
 
 function Browse({ restaurantId }: { restaurantId?: string }) {
   const router = useRouter();
   const { setDraft, profile } = useSession();
-  const [filters, setFilters] = useState<Filters>(emptyFilters);
-  const [cuisine, setCuisine] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [key, setKey] = useState(0);
-  const [result, setResult] = useState<Page<Restaurant> | Menu | null>(null);
-  const [problem, setProblem] = useState("");
-  const [loading, setLoading] = useState(true);
-  const apply = (values: Filters) => { setOffset(0); setFilters(values); };
+  const search = useSearchParams();
+  const filters = catalogueFilters(new URLSearchParams(search.toString()));
+  const cuisine = filters.get("cuisine") ?? "";
+  const offset = catalogueOffset(search.get("offset"));
+  const returnOffset = catalogueOffset(search.get("restaurantsOffset"));
+  const [attempt, setAttempt] = useState(0);
+  const [response, setResponse] = useState<{ key: string; result?: Page<Restaurant> | Menu; problem?: string }>();
   const limit = restaurantId ? 12 : 8;
+  const path = restaurantId ? "restaurants/" + encodeURIComponent(restaurantId) + "/menu" : "restaurants";
+  const endpoint = path + "?" + catalogueQuery(filters, Boolean(restaurantId), offset, limit);
+  const requestKey = `${endpoint}|${profile?.version}|${attempt}`;
+  const apply = (values: URLSearchParams, nextOffset = 0) => {
+    const params = catalogueFilters(values);
+    if (nextOffset) params.set("offset", String(nextOffset));
+    if (restaurantId && returnOffset) params.set("restaurantsOffset", String(returnOffset));
+    const next = catalogueHref(restaurantId ? `/restaurants/${restaurantId}` : "/", params);
+    if (next !== window.location.pathname + window.location.search) window.history.pushState(null, "", next);
+  };
+  const reset = () => apply(new URLSearchParams());
   useEffect(() => {
     const controller = new AbortController();
-    const parameters = query({
-      query: filters.text, diet: filters.diet, max_price: filters.price, max_eta_minutes: filters.eta,
-      min_rating: restaurantId ? undefined : filters.rating, min_dish_rating: restaurantId ? filters.rating : undefined,
-      cuisine: restaurantId ? undefined : cuisine, offset, limit,
-      min_spice_level: filters.spice === "medium" ? 2 : filters.spice === "spicy" ? 4 : undefined,
-      max_spice_level: filters.spice === "mild" ? 1 : filters.spice === "medium" ? 3 : undefined,
+    void api<Page<Restaurant> | Menu>(endpoint, { signal: controller.signal }).then((result) => {
+      if (!controller.signal.aborted) setResponse({ key: requestKey, result });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setResponse({ key: requestKey, problem: errorText(error) });
     });
-    const path = restaurantId ? "restaurants/" + encodeURIComponent(restaurantId) + "/menu" : "restaurants";
-    const id = window.setTimeout(() => {
-      setLoading(true); setProblem("");
-      void api<Page<Restaurant> | Menu>(path + parameters, { signal: controller.signal }).then((data) => {
-        if (!controller.signal.aborted) setResult(data);
-      }).catch((error: unknown) => {
-        if (!controller.signal.aborted) { setProblem(errorText(error)); setResult(null); }
-      }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    }, 0);
-    return () => { window.clearTimeout(id); controller.abort(); };
-  }, [filters, cuisine, offset, limit, restaurantId, key, profile?.version]);
+    return () => controller.abort();
+  }, [endpoint, requestKey]);
+  const current = response?.key === requestKey ? response : undefined;
+  const { result, problem = "" } = current ?? {};
+  const loading = !current;
   const menu = result && "restaurant" in result ? result : null;
   const restaurants = result && "items" in result ? result : null;
   const page = menu?.menu ?? restaurants;
-  const retry = () => setKey((value) => value + 1);
+  const retry = () => setAttempt((value) => value + 1);
+  const menuFilters = new URLSearchParams(filters);
+  if (offset) menuFilters.set("restaurantsOffset", String(offset));
+  const backFilters = new URLSearchParams(filters);
+  if (returnOffset) backFilters.set("offset", String(returnOffset));
+  const selectCuisine = (value: string) => {
+    const next = new URLSearchParams(filters);
+    if (value && value !== cuisine) next.set("cuisine", value); else next.delete("cuisine");
+    apply(next);
+  };
   const pageControls = page && (offset > 0 || page.has_more) ? <div className="pagination">
-    <button className="button secondary small" disabled={offset === 0 || loading} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
-    <span>{Math.floor(offset / limit) + 1}</span><button className="button secondary small" disabled={!page.has_more || loading} onClick={() => setOffset(offset + limit)}>Next</button>
+    <button className="button secondary small" disabled={offset === 0} onClick={() => apply(filters, Math.max(0, offset - limit))}>Previous</button>
+    <span>Page {Math.floor(offset / limit) + 1}</span><button className="button secondary small" disabled={!page.has_more} onClick={() => apply(filters, offset + limit)}>Next</button>
   </div> : null;
   return <div className={restaurantId ? "two-columns menu-layout" : "two-columns home-layout"}>
     <div className="stack browse-main">
@@ -139,7 +168,7 @@ function Browse({ restaurantId }: { restaurantId?: string }) {
         <CatalogueImage src={restaurantImages(menu.restaurant.restaurant_id).cover} alt={"Illustrative " + menu.restaurant.cuisine + " spread"}
           sizes="(max-width: 850px) 100vw, 1000px" eager />
         <div className="restaurant-copy">
-          <Link className="button light small" href="/"><ArrowLeft size={16} /> Restaurants</Link>
+          <Link className="button light small" href={catalogueHref("/", backFilters)}><ArrowLeft size={16} /> Restaurants</Link>
           <div className="restaurant-identity row"><CatalogueImage src={restaurantImages(menu.restaurant.restaurant_id).badge}
             alt="" className="restaurant-badge" sizes="64px" /><h1>{menu.restaurant.name}</h1></div>
           <div className="facts"><span>{menu.restaurant.cuisine}</span><span><Star size={17} className="star" />{menu.restaurant.rating.toFixed(1)}</span>
@@ -151,19 +180,21 @@ function Browse({ restaurantId }: { restaurantId?: string }) {
         </div>
       </div>}
       {!restaurantId && <section><div className="row between"><h2>Explore by cuisine</h2>
-        {cuisine && <button className="text-button" onClick={() => { setCuisine(""); setOffset(0); }}>Show all cuisines</button>}</div>
-        <div className="cuisine-grid">{cuisines.map((value) => <button key={value} aria-pressed={cuisine === value} onClick={() => { setCuisine(cuisine === value ? "" : value); setOffset(0); }}>
+        {cuisine && <button className="text-button" onClick={() => selectCuisine("")}>Show all cuisines</button>}</div>
+        <div className="cuisine-grid">{cuisines.map((value) => <button key={value} aria-pressed={cuisine === value} onClick={() => selectCuisine(value)}>
           <CatalogueImage src={cuisineImage(value)} alt="" className="cuisine-thumb" sizes="60px" />{value}</button>)}</div></section>}
-      <FilterBar menu={Boolean(restaurantId)} apply={apply} />
+      <FilterBar menu={Boolean(restaurantId)} filters={filters} apply={apply} reset={reset} />
       <section aria-busy={loading} className="stack">
         <div className="row between"><h2>{restaurantId ? "Menu" : cuisine || "Nearby restaurants"}</h2>
           {page && <span className="muted">{page.total_count} {restaurantId ? "dishes" : "restaurants"}</span>}</div>
         <Notice message={problem} retry={retry} />
-        {loading && <Pending label={restaurantId ? "Loading menu" : "Loading restaurants"} />}
+        {loading && <><p role="status" className="sr-only">{restaurantId ? "Loading menu" : "Loading restaurants"}</p>
+          <div className="card-grid catalogue-skeletons" aria-hidden="true">{[0, 1, 2].map((item) => <div key={item} className="panel catalogue-skeleton" />)}</div></>}
         {!loading && !problem && page?.items.length === 0 && <PanelEmpty title={restaurantId ? "No matching dishes" : "No matching restaurants"}>
-          <p>Try a different search or ease your optional filters.</p></PanelEmpty>}
+          <p>{cuisine ? `No ${cuisine} results fit your filters in ${profile?.city}.` : "Try a different search or clear your optional filters."}</p>
+          {filters.size > 0 && <button className="button secondary small" onClick={reset}>Clear all filters</button>}</PanelEmpty>}
         {!loading && menu && menu.menu.items.length > 0 && <div className="card-grid dishes">{menu.menu.items.map((dish) => <DishCard key={dish.dish_id} dish={dish} />)}</div>}
-        {!loading && restaurants && restaurants.items.length > 0 && <div className="card-grid">{restaurants.items.map((restaurant) => <RestaurantCard key={restaurant.restaurant_id} restaurant={restaurant} />)}</div>}
+        {!loading && restaurants && restaurants.items.length > 0 && <div className="card-grid">{restaurants.items.map((restaurant) => <RestaurantCard key={restaurant.restaurant_id} restaurant={restaurant} search={menuFilters} />)}</div>}
         {pageControls}
       </section>
       {page && page.items.length > 0 && <p className="help">Illustrative food imagery. Delivery times are simulated.</p>}
@@ -176,18 +207,19 @@ function Browse({ restaurantId }: { restaurantId?: string }) {
   </div>;
 }
 
-function RestaurantCard({ restaurant }: { restaurant: Restaurant }) {
+function RestaurantCard({ restaurant, search }: { restaurant: Restaurant; search: URLSearchParams }) {
   const art = restaurantImages(restaurant.restaurant_id);
+  const href = catalogueHref("/restaurants/" + restaurant.restaurant_id, search);
   return <article className="panel restaurant-card">
     <CatalogueImage src={art.cover} alt={"Illustrative " + restaurant.cuisine + " spread"} /><div className="card-body">
       <div className="row between"><span className="eyebrow">{restaurant.cuisine}</span><span className="chip good">Open</span></div>
       <div className="restaurant-identity row"><CatalogueImage src={art.badge} alt="" className="restaurant-badge" sizes="40px" />
-        <h3><Link href={"/restaurants/" + restaurant.restaurant_id}>{restaurant.name}</Link></h3></div>
+        <h3><Link href={href}>{restaurant.name}</Link></h3></div>
       <div className="facts"><span><Star size={15} className="star" />{restaurant.rating.toFixed(1)}</span><span><Clock3 size={15} />{minutes(restaurant.min_eta_minutes)}</span>
         <span><MapPin size={15} />{restaurant.distance_km.toFixed(1)} km</span></div>
       {restaurant.matching_dishes[0] && <p className="restaurant-dish">{restaurant.matching_dishes[0].name}</p>}
       <div className="row between card-action"><strong>{restaurant.min_price_paise == null ? "See menu" : "From " + inr(restaurant.min_price_paise)}</strong>
-        <Link href={"/restaurants/" + restaurant.restaurant_id} className="button secondary small" aria-label={"View menu for " + restaurant.name}>Menu <ArrowRight size={15} /></Link></div>
+        <Link href={href} className="button secondary small" aria-label={"View menu for " + restaurant.name}>Menu <ArrowRight size={15} /></Link></div>
     </div>
   </article>;
 }
@@ -196,11 +228,11 @@ export function HomePage() {
   const { phase, profile, issue, reloadSession } = useSession();
   if (phase === "guest") return <div className="guest-home"><GenieHero guest /></div>;
   if (phase === "error") return <Notice message={issue} retry={() => void reloadSession()} />;
-  return <Protected><div className="welcome"><div><h2>What are you craving today?</h2><p>Discover good food in {profile?.city}.</p></div></div><Browse /></Protected>;
+  return <Protected><div className="welcome"><div><h2>What are you craving today?</h2><p>Discover good food in {profile?.city}.</p></div></div><Suspense fallback={<Pending label="Loading restaurants" />}><Browse /></Suspense></Protected>;
 }
 
 export function RestaurantPage({ id }: { id: string }) {
-  return <Protected><Browse restaurantId={id} /></Protected>;
+  return <Protected><Suspense fallback={<Pending label="Loading menu" />}><Browse restaurantId={id} /></Suspense></Protected>;
 }
 
 export function ScreenTitle({ title, children }: { title: string; children?: ReactNode }) {
