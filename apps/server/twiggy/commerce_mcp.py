@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from twiggy import cart
 from twiggy.api import ErrorDetail
 from twiggy.catalogue import discovery
+from twiggy.catalogue.recommendations import MealPicks, PickFilters, recommend
 from twiggy.checkout import preview_order
 from twiggy.config import Settings
 from twiggy.errors import DomainError
@@ -249,6 +250,14 @@ def commerce_tools(settings: Settings, clock: Clock) -> list[Tool]:
             MenuInput,
             Success[McpMenu],
             catalogue_menu,
+            read_only=True,
+        ),
+        bind_tool(
+            "meal_recommendations",
+            "Find eligible meal-time picks and favourites from your own delivered orders.",
+            PickFilters,
+            Success[MealPicks],
+            lambda db, uid, data: recommend(db, uid, data, clock=clock),
             read_only=True,
         ),
         bind_tool(

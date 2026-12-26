@@ -8,9 +8,11 @@ from pydantic import ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 from starlette.requests import ClientDisconnect
+from starlette.responses import StreamingResponse
 
 from twiggy import cart, profiles
 from twiggy.catalogue.discovery import get_menu, search_restaurants
+from twiggy.catalogue.recommendations import MealPicks, PickFilters, recommend
 from twiggy.checkout import preview_order, record_consent
 from twiggy.errors import DomainError
 from twiggy.identity import (
@@ -28,11 +30,13 @@ from twiggy.order_schemas import (
     ConsentInput,
     ConsentResult,
     OrderFilters,
+    OrderTracking,
     OrderView,
     PlacementInput,
     Preview,
     PreviewInput,
 )
+from twiggy.order_stream import tracking_events
 from twiggy.orders import place_order
 from twiggy.quotas import admit_eval
 from twiggy.schemas import (
@@ -226,9 +230,41 @@ def order_history(
     return list_orders(session, owner.user_id, filters, clock=clock)
 
 
+@router.get("/meal-recommendations")
+def meal_recommendations(
+    session: Database,
+    owner: Owner,
+    clock: CheckoutClock,
+    filters: Annotated[PickFilters, Query()],
+) -> MealPicks:
+    return recommend(session, owner.user_id, filters, clock=clock)
+
+
 @router.get("/orders/{id}")
 def order_detail(id: UUID, session: Database, owner: Owner, clock: CheckoutClock) -> OrderView:
     return track_order(session, owner.user_id, id, clock=clock)
+
+
+@router.get("/orders/{id}/events")
+def order_events(
+    id: UUID,
+    request: Request,
+    session: Database,
+    owner: Owner,
+    clock: CheckoutClock,
+) -> StreamingResponse:
+    first = OrderTracking.from_order(track_order(session, owner.user_id, id, clock=clock))
+    engine: Engine = request.app.state.engine
+
+    def snapshot() -> OrderTracking:
+        with Session(engine) as tick, tick.begin():
+            return OrderTracking.from_order(track_order(tick, owner.user_id, id, clock=clock))
+
+    return StreamingResponse(
+        tracking_events(first, snapshot),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/orders/{id}/cancel")

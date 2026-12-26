@@ -50,6 +50,7 @@ class ConversationState(BaseModel):
     clarification: str | None = None
     allergen_clarification: Literal["nuts", "label"] | None = None
     allergen_request: str | None = None
+    localized_browse_request: str | None = None
     budget_clarification: str | None = None
     budget_request: str | None = None
     quota_request: str | None = None
@@ -75,6 +76,7 @@ class CreateConversation(Input):
 class UserMessage(Input):
     request_id: UUID
     text: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+    source: Literal["text", "voice"] = "text"
 
 
 class Approval(Input):

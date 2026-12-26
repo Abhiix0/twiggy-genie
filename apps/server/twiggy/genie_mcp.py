@@ -6,6 +6,7 @@ from typing import Any
 from mcp import Client
 from pydantic import BaseModel, ValidationError
 
+from twiggy.catalogue.recommendations import MealPicks, PickFilters
 from twiggy.commerce_mcp import (
     McpCart,
     McpMenu,
@@ -25,6 +26,7 @@ from twiggy.schemas import AddItem, CatalogueFilters, Input, Page, ReplaceItem
 INPUTS: dict[str, type[Input]] = {
     "search_restaurants": CatalogueFilters,
     "get_menu": MenuInput,
+    "meal_recommendations": PickFilters,
     "view_cart": Input,
     "add_to_cart": AddItem,
     "update_cart_item": UpdateItem,
@@ -37,12 +39,20 @@ INPUTS: dict[str, type[Input]] = {
     "cancel_order": OrderInput,
     "place_order": McpPlacement,
 }
-READS = {"search_restaurants", "get_menu", "view_cart", "track_order", "list_orders"}
+READS = {
+    "search_restaurants",
+    "get_menu",
+    "meal_recommendations",
+    "view_cart",
+    "track_order",
+    "list_orders",
+}
 EDITS = {"add_to_cart", "update_cart_item", "remove_from_cart", "replace_cart_item", "clear_cart"}
 CATALOGUE_TOOLS = {"search_restaurants", "get_menu"}
 RESULTS: dict[str, type[BaseModel]] = {
     "search_restaurants": Page[McpRestaurant],
     "get_menu": McpMenu,
+    "meal_recommendations": MealPicks,
     "preview_order": Preview,
     "list_orders": Page[OrderView],
     "place_order": OrderView,

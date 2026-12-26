@@ -380,7 +380,7 @@ def catalogue_request(text: str, excludes: set[Allergen]) -> CatalogueRequest | 
     # recommendations and underspecified meals on the regular interpretation path.
     if match := re.fullmatch(
         rf"(?:please )?(?:(?:get|order)(?: me)? )?"
-        rf"(?P<dish>[a-z][a-z'-]*(?: [a-z][a-z'-]*){{1,7}}) for (?P<units>{QUANTITY})",
+        rf"(?P<dish>[a-z][a-z'-]*(?: [a-z][a-z'-]*){{0,7}}) for (?P<units>{QUANTITY})",
         meal,
     ):
         if not re.search(
@@ -418,6 +418,26 @@ def read_only_catalogue(text: str) -> CatalogueRequest | None:
     ):
         return CatalogueRequest(portions=portion_count(match[1]))
     return None
+
+
+def localized_catalogue(text: str) -> CatalogueRequest:
+    meal = CAP.sub("", ETA.sub("", FOOD_BUDGET.sub("", text)))
+    meal = EXCLUSION.split(meal, maxsplit=1)[0]
+    count = re.search(rf"\bfor ({QUANTITY})(?: people)?\b", meal)
+    portions = portion_count(count[1]) if count else 1
+    if count:
+        meal = meal[: count.start()] + meal[count.end() :]
+    meal = re.sub(
+        r"\b(?:vegetarian|veggie|veg|jain|mild|spicy|something|food|options|dinner|meal|"
+        r"breakfast|lunch|evening|snacks?|a|some|find|show|me|menu)\b",
+        " ",
+        meal,
+    )
+    meal = " ".join(meal.strip(" ,.!?").split())
+    for cuisine in Cuisine:
+        if meal in {cuisine.value.casefold(), cuisine.value.casefold() + " restaurants"}:
+            return CatalogueRequest(cuisine=cuisine, restaurants=True, portions=portions)
+    return CatalogueRequest(query=meal or None, portions=portions)
 
 
 def intent_for(text: str) -> Intent:
@@ -472,6 +492,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.constraints = CartConstraints()
         state.allergen_clarification = None
         state.allergen_request = None
+        state.localized_browse_request = None
         state.budget_clarification = None
         state.budget_request = None
         state.quota_request = None

@@ -97,6 +97,8 @@ async def start(
     request_id: UUID,
     text: str,
     approval: Approval | None,
+    *,
+    voice: bool = False,
 ) -> StreamingResponse:
     runtime: Runtime = request.app.state.genie
     if runtime.capacity.locked():
@@ -139,7 +141,7 @@ async def start(
             and owner.kind == "eval"
             and not runtime.settings.genie_eval_live_enabled,
         )
-        task = asyncio.create_task(runner.run(text, approval))
+        task = asyncio.create_task(runner.run(text, approval, voice=voice))
         try:
             while True:
                 try:
@@ -190,7 +192,16 @@ async def message(
     store: DatabaseStore,
     owner: Owner,
 ) -> StreamingResponse:
-    return await start(request, id, store, owner, data.request_id, redact(data.text), None)
+    return await start(
+        request,
+        id,
+        store,
+        owner,
+        data.request_id,
+        redact(data.text),
+        None,
+        voice=data.source == "voice",
+    )
 
 
 @router.post("/{id}/approve")

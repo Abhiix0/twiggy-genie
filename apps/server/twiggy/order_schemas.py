@@ -105,3 +105,19 @@ class OrderView(BaseModel):
 class OrderFilters(Input):
     limit: int = Field(20, ge=1, le=50)
     offset: int = Field(0, ge=0, le=100_000)
+
+
+class OrderTracking(BaseModel):
+    order_id: UUID
+    restaurant_id: str
+    restaurant_name: str
+    status: OrderStatus
+    items: list[OrderLine]
+    total_paise: int
+    remaining_minutes: int
+    events: list[Transition]
+    cancellable: bool
+
+    @classmethod
+    def from_order(cls, order: OrderView) -> OrderTracking:
+        return cls.model_validate(order.model_dump(include=set(cls.model_fields)))
