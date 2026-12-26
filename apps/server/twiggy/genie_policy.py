@@ -74,9 +74,7 @@ QUANTITY_WORDS = dict(
 )
 QUANTITY = rf"(?:\d{{1,3}}|{'|'.join(QUANTITY_WORDS)})"
 ORDER_PREFIX = r"(?:please )?(?:(?:i want to |i'd like to |can you )?order(?: me)?|get me)"
-NAMED_ORDER = re.compile(
-    rf"{ORDER_PREFIX} (?:(?P<units>{QUANTITY}) )?(?P<dish>.+)"
-)
+NAMED_ORDER = re.compile(rf"{ORDER_PREFIX} (?:(?P<units>{QUANTITY}) )?(?P<dish>.+)")
 SET_PORTIONS = re.compile(
     rf"(?:please )?(?:make|set) (?:it|that) (?:to )?({QUANTITY})(?: portions?)?"
 )
