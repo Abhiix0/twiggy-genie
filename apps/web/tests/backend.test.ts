@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { backendIsHealthy, backendOrigin, mcpEndpoint, webOrigin } from "../lib/backend.ts";
+import { backendIsHealthy, backendOrigin, mcpEndpoint, waitForBackend, webOrigin } from "../lib/backend.ts";
 
 test("hosted auth uses an explicit HTTPS origin even when the incoming host differs", () => {
   const request = "https://other.example.org/auth/callback";
@@ -50,4 +50,28 @@ test("only exposes the exact MCP path on a clean, supported origin", () => {
   for (const value of ["https://user:pass@example.org/mcp", "https://example.org/mcp/", "https://example.org/mcp?token=placeholder"]) {
     assert.throws(() => mcpEndpoint(value));
   }
+});
+
+test("readiness ignores a liveness reply and retries transient failures at the fixed origin", async () => {
+  const origin = "https://backend.example.org";
+  const responses = [Response.json({status:"ok"}), new Response(null, {status:503}), Response.json({status:"ready"})];
+  assert.equal(await waitForBackend(origin, new AbortController().signal, async (url, options) => {
+    assert.equal(String(url), `${origin}/api/ready`);
+    assert.equal(options?.redirect, "error");
+    return responses.shift()!;
+  }), true);
+  assert.equal(responses.length, 0);
+});
+
+test("readiness stops on timeout, cancellation and non-retryable HTTP errors", async () => {
+  const origin = "https://backend.example.org";
+  let calls = 0;
+  const unavailable = async () => { calls++; return new Response(null, {status:503}); };
+  assert.equal(await waitForBackend(origin, new AbortController().signal, unavailable, 20), false);
+  assert.equal(await waitForBackend(origin, AbortSignal.abort(), unavailable), false);
+  assert.equal(calls, 1);
+  assert.equal(await waitForBackend(origin, new AbortController().signal, async () => {
+    calls++; return new Response(null, {status:403});
+  }), false);
+  assert.equal(calls, 2);
 });
