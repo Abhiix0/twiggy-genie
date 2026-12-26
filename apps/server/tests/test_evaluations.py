@@ -236,3 +236,72 @@ def test_provider_city_guess_and_actionable_tool_retry(database_url: SecretStr, 
             assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
 
     asyncio.run(run())
+
+
+def test_serialized_continuation_400_leaves_commerce_untouched(
+    database_url: SecretStr, db: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    bodies: list[Payload] = []
+    chosen = dish(db, where=lambda d, _: d.veg_type == "veg" and "peanut" not in d.allergens)
+    private_error = "private provider content that should never be logged"
+
+    def complete(request: Request) -> Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        tools = {tool["function"]["name"]: tool["function"] for tool in body["tools"]}
+        assert body["tool_choice"] == "auto" and body["parallel_tool_calls"] is False
+        assert body["max_completion_tokens"] == 512
+        assert "place_order" not in tools
+        assert "city" not in tools["search_restaurants"]["parameters"]["properties"]
+        if len(bodies) == 1:
+            return Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "tool_calls": [
+                                    {
+                                        "type": "function",
+                                        "id": "fixture_search",
+                                        "function": {
+                                            "name": "search_restaurants",
+                                            "arguments": json.dumps({"query": chosen.id}),
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        assistant, tool_result = body["messages"][-2:]
+        assert assistant["role"] == "assistant" and tool_result["role"] == "tool"
+        assert assistant["tool_calls"][0]["id"] == tool_result["tool_call_id"] == "fixture_search"
+        assert json.loads(tool_result["content"])["items"][0]["dish_id"] == chosen.id
+        return Response(
+            400,
+            json={
+                "error": {
+                    "code": "tool_use_failed",
+                    "message": private_error,
+                    "failed_generation": private_error,
+                }
+            },
+        )
+
+    async def run() -> None:
+        async with AsyncClient(transport=MockTransport(complete)) as transport:
+            provider = GroqProvider(transport, SecretStr("fixture-only"), Settings())
+            async with server(database_url, provider) as http:
+                token = await mint(http)
+                identity = await new_conversation(http, token)
+                result = await stream(http, token, identity, "Order a dairy-free dinner")
+                assert payload(result, "error")["code"] == "PROVIDER_UNAVAILABLE"
+                assert len(bodies) == 2
+                assert not (await http.get("/api/cart", headers=headers(token))).json()["items"]
+                assert not (await http.get("/api/orders", headers=headers(token))).json()["items"]
+                assert "category=tool_use_failed" in caplog.text
+                assert private_error not in caplog.text and private_error not in json.dumps(result)
+
+    asyncio.run(run())

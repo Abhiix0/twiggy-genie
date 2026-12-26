@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import logging
 from time import monotonic
 from typing import Any, Literal, Protocol
 
@@ -12,6 +13,24 @@ from twiggy.errors import DomainError
 from twiggy.provider_spike import GROQ_URL, Sample, Usage
 
 type Payload = dict[str, Any]
+logger = logging.getLogger(__name__)
+REJECTION_CODES = {"tool_use_failed", "invalid_request_error", "context_length_exceeded"}
+
+
+def rejection_category(body: bytes) -> str:
+    if len(body) > 32_768:
+        return "unclassified"
+    try:
+        data = json.loads(body)
+    except ValueError, RecursionError:
+        return "unclassified"
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        for field in ("code", "type"):
+            value = error.get(field)
+            if isinstance(value, str) and value in REJECTION_CODES:
+                return value
+    return "unclassified"
 
 
 class FunctionCall(BaseModel):
@@ -88,6 +107,14 @@ class GroqProvider:
         except HTTPError:
             raise DomainError(503, "PROVIDER_UNAVAILABLE", "The model connection failed.") from None
         if response.status_code != 200:
+            if response.status_code == 400:
+                logger.warning(
+                    "Groq request rejected status=%s category=%s messages=%s tools=%s",
+                    response.status_code,
+                    rejection_category(response.content),
+                    len(messages),
+                    len(tools),
+                )
             error = DefinitiveProviderError if 400 <= response.status_code < 500 else DomainError
             raise error(
                 503, "PROVIDER_UNAVAILABLE", f"The model returned HTTP {response.status_code}."
