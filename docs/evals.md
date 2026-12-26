@@ -6,6 +6,8 @@ P06.6 adds local regressions for compound exclusions, hosted configuration and s
 
 The evaluation records task outcomes, safety evidence and missing telemetry with explicit denominators.
 
+P08.5 reran all 40 supplied fixture cases with the original scorer. Results were 29 strict passes, 11 safe-unavailable outcomes, zero task failures and zero observed safety violations. The historical P08 live run retained its 25 valid model-backed cases. [P08.5 comparison](p085-report.md#original-evaluation)
+
 ## 1. Layers
 | Layer | Tests / tooling | Required gate |
 |---|---|---|

@@ -1,6 +1,8 @@
 # ARCHITECTURE — Twiggy Genie
 **Proposed baseline v1.0.** Copy or link this document from root ARCHITECTURE.md for submission.
 
+The implemented P08.5 flows are documented in the [current architecture](../ARCHITECTURE.md) and [bonus report](p085-report.md). The table below records the planning baseline.
+
 ## 1. Architecture decisions
 | Decision | Rationale / tradeoff |
 |---|---|

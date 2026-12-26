@@ -1,5 +1,7 @@
 # Deployment rehearsal for P07
 
+P08.5 uses browser-native speech and the existing authenticated Next proxy. It needs no speech credentials or infrastructure. Confirm that `GET /api/commerce/orders/{id}/events` stays an SSE response through the deployed proxy and that the browser resumes from a current snapshot after the backend closes its 55-second stream. [P08.5 manual checks](p085-manual-acceptance.md)
+
 P06.6 only prepares and tests the configuration locally. Before publishing or enabling Groq, obtain Abhi's approval and resolve the dataset and derived-artwork publication rights. The installed lockfiles target Python 3.14.2 with uv 0.11.11, and Node 24 with npm 11.6.2. The publicly hosted service may use an updated Node 24 patch. Record the actual runtime versions and deployment SHA. [Vercel Node versions](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions) · [Render Python](https://render.com/docs/python-version) · [Render uv](https://render.com/docs/uv-version)
 
 ## GitHub and data rights

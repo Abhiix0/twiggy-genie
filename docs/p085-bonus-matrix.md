@@ -1,0 +1,10 @@
+# P08.5 bonus evidence matrix
+
+| Capability | Automated evidence | Physical or hosted checks |
+|---|---|---|
+| Hinglish and safety | `test_p085_bonus.py` exercises normalized amounts and ETA, negative and conditional approvals, interrupted ambiguity resolution, guarded Jain and nut restrictions, visible ordinal selection and a quantity increase over the cap with persisted-state assertions. | Try the dialogue in the judge walkthrough as a signed-in user. |
+| Voice input and output | `bonus.spec.ts` uses browser-only test doubles for unsupported speech, permission and service errors, editable transcripts, explicit submission, late callbacks and synthesis interruption. Backend tests check a voice-sourced affirmative creates no order. | Test speech service availability, permission recovery and intelligibility on physical devices. |
+| Time-aware suggestions | Controlled-clock boundary tests cover IST periods and midnight. The official SDK checks filtered breakfast results. The browser journey loads shared meal picks on Home. | Inspect the actual deployment with a restrictive profile and request an explicit meal period. |
+| Preference memory | Real PostgreSQL tests cover empty and incomplete history, delivered ownership, current prices, changed restrictions, closed restaurants, and a new quote for the usual with no order before approval. | Place and receive a disposable simulated order before demonstrating favourites. |
+| Live order tracking | Controlled-clock tracking verifies five lifecycle stages, ownership rejection, resumption at terminal state, no duplicate events and a competing row lock between updates. Browser acceptance opens real SSE through Next.js, restores after refresh and cancels early. | Verify the deployed proxy streams continuously and recovers after a brief offline period. |
+| Core protection | The full backend suite includes P08.4 adversarial MCP checks. The unchanged 40-intent fixture replay detects regressions in task completion and observed guardrails. | Repeat authorized public smoke with fresh disposable accounts. |

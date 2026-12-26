@@ -1,5 +1,7 @@
 # Safety, security and confirmation specification
 
+P08.5 speech input keeps audio in the browser's recognition flow and displays the transcript as a draft. Submitted voice-derived messages go through the existing policy pipeline. Positive checkout consent then uses the visible approval control. Speech playback uses bounded application reply templates or a generic completion announcement. The order event route authenticates and scopes the order on every connection and excludes the delivery address from snapshots. [P08.5 manual checks](p085-manual-acceptance.md)
+
 ## 1. Threat model and invariants
 Assume untrusted model, client arguments, restaurant descriptions, browser, network replay, concurrent requests and provider responses. Trust authenticated principal resolution, validated server state, database transaction and direct web human actions. No claim of real-world allergy safety.
 

@@ -7,7 +7,7 @@ P04 extends the existing architecture with the following authenticated routes. A
 | `POST /api/genie/conversations` | Optional `title`. Returns the new conversation with HTTP 201. |
 | `GET /api/genie/conversations` | Owned conversation list with bounded pagination. |
 | `GET /api/genie/conversations/{id}` | Owned messages, turn summaries, safe tool traces, and the current pending preview, if any. |
-| `POST /api/genie/conversations/{id}/messages` | `text` and client-generated `request_id`. Returns an SSE stream. Use a fresh request ID for each new user turn. |
+| `POST /api/genie/conversations/{id}/messages` | `text`, client-generated `request_id` and optional `source: "voice"`. Returns an SSE stream. Use a fresh request ID for each new user turn. |
 | `POST /api/genie/conversations/{id}/approve` | `request_id`, public `preview_id`, and action `approve`, `approve_budget`, `approve_high_value`, or `reject`. Returns SSE. |
 | `POST /api/genie/conversations/{id}/turns/{turn_id}/cancel` | Request cancellation of an owned active turn. Returns HTTP 202. |
 
@@ -48,6 +48,8 @@ Ordinary approval uses an exact affirmative such as `yes` or the typed `approve`
 
 The app keeps the confirmation credential out of the model's schemas and requests. It sends exact acknowledgment arguments from stored user actions to existing MCP checkout. MCP enforces quote expiry, owner, current cart and profile versions, snapshot, policy, and single use. Genie uses the resulting committed order or actionable error to update history.
 
+Common Hinglish phrases enter the same intent and constraint pipeline. The message history retains the user's original wording. An exact typed `Haan, order kar do` can approve the ordinary stage of a displayed quote. Separate stages keep their own consent. For a message with `source: "voice"`, positive consent uses the same visible approval route above.
+
 When a mutation loses its response, Genie does not repeat it. On the next turn it refreshes the cart or looks up an owned placement receipt bound to the pending confirmation digest. It reads the recovered order through `track_order`. An unresolved placement stays pending until a receipt is available or the quote expires. For interrupted streams, retrieve history and the latest cart/order before issuing a mutation with a new request ID.
 
 ## SSE events
@@ -68,6 +70,8 @@ When a mutation loses its response, Genie does not repeat it. On the next turn i
 | `done` | Turn outcome and final message ID |
 
 Fetch the POST with an Authorization header. The server uses SSE framing and heartbeats with disabled buffering/caching headers. It cancels pending computation on disconnect or an active turn cancellation. A committed database write remains committed. History shows the turn request ID, status, messages, safe tool trace, and metrics. Genie's provider requests return bounded completions, while SSE emits tools, cards, and application text as they become available.
+
+The order card follows `GET /api/orders/{id}/events` through the authenticated same-origin commerce proxy. A `snapshot` carries the canonical status, timeline, items, price and remaining ETA without the delivery address. Heartbeat comments arrive about every 12 seconds. The stream ends at a terminal state or after 55 seconds. Reconnection returns the latest snapshot for the same owned order, with the complete deduplicated timeline.
 
 ## Abhi’s walkthrough
 

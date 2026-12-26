@@ -1,5 +1,9 @@
 # AI usage log
 
+## P08.5
+
+Abhi specified the five bonus workflows and the existing release boundaries. Codex inspected the approved references, extended the existing app and exercised it on local PostgreSQL and the production Next.js build. Browser speech tests used test-only adapters. No live Groq calls or generated catalogue assets were used. [P08.5 evidence](p085-report.md)
+
 ## P08.4
 
 Abhi supplied the independent P08.3 audit, competition constraints and release boundaries. Codex reproduced the reported failures from the archived code, implemented the local changes and independent regressions, and ran the pinned evaluation and release checks. The provider admission tests used the actual application requests with an instrumented substitute. No live model calls or hosted configuration changes were made in this phase. [P08.4 evidence](p084-report.md)

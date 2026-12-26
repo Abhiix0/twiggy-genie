@@ -100,6 +100,9 @@ Both adapters reuse quote locking, policy and consent checks, and atomic placeme
 ## 5. Extension tools for multi-turn
 
 P08.3 adds `list_orders`, a read-only extension with optional `limit` and `offset` inputs. It returns a typed page of recent simulated orders for the authenticated caller using the same scoped history service as the web app. Genie uses it for recent-order summaries and compatible alternatives from a previous restaurant. The eight required tool schemas remain compatible.
+
+P08.5 adds the read-only `meal_recommendations` tool. It accepts the catalogue filters, optional `period` (`breakfast`, `lunch`, `evening`, `dinner`, `late_night`), `max_total` in whole rupees, `portions` and a result `limit` of one to six. The typed result has the active period, `items`, owned `favourites`, `matched_period` and an eligible `usual_id` when there is a unique preference. Each result includes current canonical pricing, diet and allergen labels, restaurant and delivery ETA. Genie calls this tool deterministically. Order-tracking SSE is a separate authenticated REST route, while MCP clients continue to use `track_order`.
+
 These four extensions are discoverable alongside the mandatory eight.
 - `update_cart_item(dish_id, quantity, expected_version?)`: absolute quantity 1..50, use remove tool for zero. Returns Cart; full revalidation.
 - `remove_from_cart(dish_id, expected_version?)`: removes existing line, returns Cart; clears restaurant on empty; invalidates preview.
