@@ -41,6 +41,8 @@ The independent catalogue check reproduced seven city/meal combinations with no 
 | Authenticated MCP | Both official modes discovered 14 tools at exact /mcp, including list_orders and meal_recommendations. The independent owner checks and typed-schema checks passed in both modes. |
 | Static checks | Ruff lint and format check, mypy, Actionlint and staged diff checks passed. |
 
+Windows Git matched the tracked root .env.example as private under the workflow's original exclusion pathspec. The explicit recursive glob now exempts only files named .env.example. The corrected check was exercised with root and nested public examples and private environment filenames before being committed.
+
 ## Reproduce the verification
 
 Use the [locked workflow commands](../README.md#reproduce-ci-checks) with disposable loopback PostgreSQL. On Windows set a distinct workspace-owned pytest temporary directory for each run.
