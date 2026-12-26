@@ -151,6 +151,13 @@ def dish_projection(dish: Payload) -> Payload:
     }
 
 
+def model_dish(dish: Payload) -> Payload:
+    return {
+        key: dish[key]
+        for key in ("dish_id", "restaurant_id", "name", "price_paise", "eta_minutes", "spice_level")
+    }
+
+
 def recommendations(name: str, data: Payload) -> list[Payload]:
     if name == "get_menu":
         restaurant = data["restaurant"]
@@ -688,29 +695,35 @@ class Runner:
                 "Genie’s model is unavailable for this request. Try a specific cuisine, "
                 "your recent orders, or your cart.",
             )
+        allowed = allowed - {"view_cart"}
         definitions = await bridge.definitions(allowed)
+        state = self.turn.state
         context = json.dumps(
             {
                 "delivery_city": self.turn.delivery_city,
-                "active_constraints": self.turn.state.constraints.model_dump(mode="json"),
+                "request_constraints": state.constraints.model_dump(mode="json", exclude_none=True),
+                "cart_constraints": self.cart.get("active_constraints"),
+                "profile_exclusions": sorted(self.turn.profile_allergens),
                 "cart": [
                     {
                         "dish_id": item["dish"]["dish_id"],
                         "name": redact(item["dish"]["name"]),
                         "quantity": item["quantity"],
                     }
-                    for item in self.cart.get("items", [])[:12]
+                    for item in self.cart.get("items", [])[:6]
                 ],
-                "clarification": self.turn.state.clarification,
-                "recent_recommendations": self.turn.state.recommendations[:5],
-                "cuisine": self.turn.state.cuisine,
-                "min_spice_level": self.turn.state.min_spice,
-                "max_spice_level": self.turn.state.max_spice,
-            }
+                "clarification": state.clarification,
+                "recent_recommendations": [model_dish(dish) for dish in state.recommendations[:3]],
+                "cuisine": state.cuisine,
+                "min_spice_level": state.min_spice,
+                "max_spice_level": state.max_spice,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
         )
         messages: list[Payload] = [{"role": "system", "content": SYSTEM}]
         messages.extend(
-            {"role": role, "content": content[:400]} for role, content in self.turn.history[-8:]
+            {"role": role, "content": content[:180]} for role, content in self.turn.history[-2:]
         )
         messages.append(
             {"role": "user", "content": f"Current application data: {context}\nRequest: {text}"}
@@ -737,7 +750,12 @@ class Runner:
                 async with asyncio.timeout(self.settings.genie_provider_seconds):
                     reply = await provider.complete(messages, definitions)
             except DomainError as error:
-                if error.code in {"PROVIDER_BUSY", "PROVIDER_RATE_LIMITED", "PROVIDER_DAILY_LIMIT"}:
+                if error.code in {
+                    "PROVIDER_BUSY",
+                    "PROVIDER_RATE_LIMITED",
+                    "PROVIDER_DAILY_LIMIT",
+                    "PROVIDER_REQUEST_TOO_LARGE",
+                }:
                     self.metrics.provider_requests -= 1
                 raise
             except TimeoutError:
@@ -910,7 +928,7 @@ class Runner:
                                 "alternatives": missed_query and bool(matches),
                             },
                         )
-                        data = {"items": matches}
+                        data = {"items": [model_dish(dish) for dish in matches[:3]]}
                     else:
                         data = {
                             "version": result["version"],
@@ -939,7 +957,11 @@ class Runner:
                     if hint := TOOL_RECOVERY.get(error.code):
                         data["next_step"] = hint
                 messages.append(
-                    {"role": "tool", "tool_call_id": call.id, "content": json.dumps(data)}
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                    }
                 )
         raise DomainError(409, "PROVIDER_LIMIT", "This turn reached its model request limit.")
 

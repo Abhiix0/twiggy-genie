@@ -235,9 +235,27 @@ class LimitedProvider:
         self.provider_name = type(inner).__name__
 
     async def complete(self, messages: list[Payload], tools: list[Payload]) -> ProviderReply:
-        # A conservative estimate, including provider-side message/schema framing allowance.
-        prompt = len(json.dumps({"messages": messages, "tools": tools}).encode()) + 2048
+        # Byte-level tokenization can use at most one token per input byte. Reserve
+        # additional space for the provider's private message and tool framing.
+        prompt = (
+            len(
+                json.dumps(
+                    {"messages": messages, "tools": tools},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+            + 2048
+        )
         settings = self.quota.settings
+        request_ceiling = min(
+            settings.genie_provider_tokens_per_minute or settings.genie_provider_tokens_per_day,
+            settings.genie_provider_tokens_per_day,
+        )
+        if prompt + settings.genie_output_tokens > request_ceiling:
+            raise DomainError(
+                422, "PROVIDER_REQUEST_TOO_LARGE", "Try a shorter request or a new conversation."
+            )
         reservation = await run_in_threadpool(
             self.quota.reserve, prompt, settings.genie_output_tokens
         )

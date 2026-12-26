@@ -315,6 +315,53 @@ def test_production_groq_caps_and_missing_secret_keep_commerce_configurable() ->
     assert defaults.genie_provider_concurrency == 1
 
 
+def test_production_shaped_discovery_order_and_continuation_admit_under_free_ceiling(
+    db: Engine, database_url: SecretStr, quota_clock: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Meter(ProviderQuota):
+        reservations: list[int]
+
+        def reserve(self, prompt: int, completion: int) -> quotas.Reservation:
+            self.reservations.append(prompt + completion)
+            return super().reserve(prompt, completion)
+
+    class Model(Scripted):
+        async def complete(self, messages: list[Payload], tools: list[Payload]) -> ProviderReply:
+            result = await super().complete(messages, tools)
+            assert result.usage is not None
+            usage = result.usage.model_copy(update={"prompt_tokens": 750, "total_tokens": 758})
+            return result.model_copy(update={"usage": usage})
+
+    async def scenario() -> None:
+        settings = Settings(app_env="production", genie_provider_mode="groq")
+        assert settings.genie_provider_tokens_per_minute == 7000
+        minute = quota_clock
+        monkeypatch.setattr(quotas, "database_time", lambda _: minute)
+        for text in ("Find a vegetarian meal", "Show me a quick dinner", "Order a chicken biryani"):
+            minute += timedelta(minutes=3)
+            provider = Model([("search_restaurants", {"limit": 4}), "Catalogue found"])
+            quota = Meter(db, settings)
+            quota.reservations = []
+            async with server(database_url, LimitedProvider(provider, quota)) as http:
+                token = await mint(http, city="Hyderabad", diet="nonveg", allergens=[])
+                conversation = await new_conversation(http, token)
+                events = await stream(http, token, conversation, text)
+                errors = [event["payload"]["code"] for event in events if event["type"] == "error"]
+                print(text, quota.reservations, errors)
+                assert not errors, (text, quota.reservations, errors)
+                definitions = provider.requests[0][1]
+                names = {tool["function"]["name"] for tool in definitions}
+                assert names == {"search_restaurants", "get_menu"} | (
+                    {"add_to_cart"} if text.startswith("Order") else set()
+                )
+                messages = provider.requests[1][0]
+                assert messages[-2]["tool_calls"][0]["id"] == messages[-1]["tool_call_id"]
+                assert 0 < max(quota.reservations) <= 7000 - 758
+                assert len(quota.reservations) == 2
+
+    asyncio.run(scenario())
+
+
 def test_live_evaluator_access_is_opt_in_and_mcp_works(
     database_url: SecretStr,
     monkeypatch: pytest.MonkeyPatch,

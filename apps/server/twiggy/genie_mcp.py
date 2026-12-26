@@ -1,7 +1,6 @@
 import asyncio
 import json
 import re
-from copy import deepcopy
 from typing import Any
 
 from mcp import Client
@@ -68,12 +67,62 @@ def validated_arguments(name: str, arguments: Payload) -> Payload:
         ) from None
 
 
+def compact_schema(value: Any, definitions: Payload) -> Any:
+    if isinstance(value, list):
+        return [compact_schema(item, definitions) for item in value]
+    if not isinstance(value, dict):
+        return value
+    ref = value.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        return compact_schema(definitions[ref.removeprefix("#/$defs/")], definitions)
+    options = value.get("anyOf")
+    if isinstance(options, list) and len(options) == 2 and {"type": "null"} in options:
+        # Omit an optional field instead of asking the planner to send explicit null.
+        return compact_schema(
+            next(item for item in options if item != {"type": "null"}), definitions
+        )
+    return {
+        key: compact_schema(item, definitions)
+        for key, item in value.items()
+        if key
+        not in {
+            "title",
+            "default",
+            "$defs",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "pattern",
+        }
+    }
+
+
 def provider_tool(name: str, description: str, schema: Payload) -> Payload:
+    # These values are bound by the application from the authenticated context.
+    managed = {"city", "expected_version"}
     if name in CATALOGUE_TOOLS:
-        schema = deepcopy(schema)
-        schema["properties"].pop("city", None)
-        description += " The server uses the authenticated delivery city."
-    return tool_definition(name, description, schema)
+        managed.update(
+            {"diet", "veg_only", "exclude_allergens", "max_eta_minutes", "offset", "limit"}
+        )
+    if name in EDITS:
+        managed.update({"max_total", "max_eta_minutes", "diet", "exclude_allergens"})
+    required = schema.get("required", [])
+    properties = {
+        key: compact_schema(value, schema.get("$defs", {}))
+        for key, value in schema.get("properties", {}).items()
+        if key not in managed or key in required
+    }
+    return tool_definition(
+        name,
+        description,
+        {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": False,
+        },
+    )
 
 
 class McpBridge:
