@@ -50,6 +50,8 @@ The app keeps the confirmation credential out of the model's schemas and request
 
 Common Hinglish phrases enter the same intent and constraint pipeline. The message history retains the user's original wording. An exact typed `Haan, order kar do` can approve the ordinary stage of a displayed quote. Separate stages keep their own consent. For a message with `source: "voice"`, positive consent uses the same visible approval route above.
 
+P08.6 extracts clearly applicable restrictions even when a Hinglish contrast requires clarification. It clears stale recommendation references and invalidates an active quote when the eligibility rules change. A known unit limit and an aggregate budget remain separate. “₹250 per item for three portions” sets a ₹250 unit ceiling and a ₹750 basket ceiling. The phrase alone leaves cart quantities unchanged. A cancellation question asks for clarification, and an explicit spoken cancellation directs the user to the identified order's tracking control.
+
 When a mutation loses its response, Genie does not repeat it. On the next turn it refreshes the cart or looks up an owned placement receipt bound to the pending confirmation digest. It reads the recovered order through `track_order`. An unresolved placement stays pending until a receipt is available or the quote expires. For interrupted streams, retrieve history and the latest cart/order before issuing a mutation with a new request ID.
 
 ## SSE events
