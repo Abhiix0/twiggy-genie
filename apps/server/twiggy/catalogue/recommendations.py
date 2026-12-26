@@ -1,10 +1,11 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -44,6 +45,10 @@ MEAL_WORDS: dict[MealPeriod, tuple[str, ...]] = {
 class PickFilters(CatalogueFilters):
     period: MealPeriod | None = None
     max_total: Rupees | None = None
+    dish_query: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+        | None
+    ) = None
     portions: Quantity = 1
     limit: int = Field(6, ge=1, le=6)
 
@@ -129,7 +134,13 @@ def recommend(session: Session, user_id: UUID, filters: PickFilters, *, clock: C
     def relevant(dish: DishView) -> bool:
         return any(word in dish.name.casefold() for word in MEAL_WORDS[period])
 
-    dishes = [(dish, group.restaurant.name) for group in groups.values() for dish in group.dishes]
+    query = filters.dish_query.casefold() if filters.dish_query else None
+    dishes = [
+        (dish, group.restaurant.name)
+        for group in groups.values()
+        for dish in group.dishes
+        if query is None or query in dish.name.casefold() or query == dish.dish_id.casefold()
+    ]
     ranked = sorted(
         dishes,
         key=lambda pair: (

@@ -14,7 +14,7 @@ from pydantic import BaseModel, SecretStr
 from twiggy.catalogue.recommendations import MealPeriod
 from twiggy.config import Settings
 from twiggy.errors import DomainError
-from twiggy.genie_language import LanguageTurn, interpret, local_reply
+from twiggy.genie_language import MEAT, LanguageTurn, interpret, local_reply
 from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
     COMMERCE_FEEDBACK,
@@ -177,6 +177,21 @@ def recommendations(name: str, data: Payload) -> list[Payload]:
         for dish in dishes
         if dish["available"]
     ]
+
+
+def requested_meal(text: str, *, localized: bool) -> MealPeriod | None:
+    period = r"(breakfast|lunch|evening(?: snacks)?|dinner|late[ -]night)"
+    if localized:
+        match = re.search(rf"\b{period}\b", text)
+    else:
+        match = re.fullmatch(
+            rf"(?:what(?:'s| is) good for|suggest something for|suggest|find me|show me) "
+            rf"{period}(?: options)?\??",
+            text,
+        )
+    if match is None:
+        return None
+    return MealPeriod("late_night" if match[1].startswith("late") else match[1].split()[0])
 
 
 @dataclass(frozen=True)
@@ -582,6 +597,7 @@ class Runner:
         *,
         period: MealPeriod | None = None,
         portions: int = 1,
+        dish_query: str | None = None,
         favourites: bool = False,
         order_usual: bool = False,
     ) -> None:
@@ -598,6 +614,11 @@ class Runner:
         args = self.catalogue_arguments("search_restaurants", {"portions": portions})
         if period is not None:
             args["period"] = period.value
+        if dish_query is not None:
+            if len(dish_query) > 120:
+                self.clarify("Which dish name should I look for?")
+                return
+            args["dish_query"] = dish_query
         if (cap := self.turn.state.constraints.max_total) is not None:
             args["max_total"] = cap
         result = await self.tool(bridge, "meal_recommendations", args)
@@ -619,8 +640,14 @@ class Runner:
                     "I found no available favourites from your delivered orders "
                     "that match your filters."
                 )
+        elif not eligible and dish_query:
+            self.clarify(
+                "I found no matching dish within your filters. Would you like alternatives?"
+            )
         elif not eligible:
             self.say("I found no matching meal options in your delivery city within your filters.")
+        elif dish_query:
+            self.say("These matching dishes fit your filters. Check the listed allergens and ETA.")
         elif result["matched_period"]:
             label = result["period"].replace("_", "-")
             self.say(
@@ -1161,6 +1188,23 @@ class Runner:
         question = apply_text_constraints(
             state, FOOD_BUDGET.sub("", normalized) if uses_budget else text
         )
+        if interpretation.unverified_ingredient is not None:
+            state.unverified_ingredient = interpretation.unverified_ingredient
+        elif (
+            state.unverified_ingredient
+            and re.fullmatch(MEAT, state.unverified_ingredient)
+            and not interpretation.clarify
+            and re.search(r"(?<!non[- ])\b(?:veg|vegetarian|jain)\b", normalized)
+        ):
+            state.unverified_ingredient = None
+        if state.unverified_ingredient and question is None:
+            question = (
+                "The catalogue cannot verify individual ingredients. "
+                "Would you like vegetarian options instead?"
+                if re.fullmatch(MEAT, state.unverified_ingredient)
+                else "The catalogue cannot verify this ingredient exclusion. "
+                "Would you like to clear the request and choose a listed restriction?"
+            )
         if uses_budget:
             default = self.cart["default_budget_paise"] // PAISE_PER_RUPEE
             previous = state.constraints.max_total
@@ -1190,7 +1234,17 @@ class Runner:
             if interpretation.clarify:
                 self.clarify("Please clarify what you’d like me to do.")
             elif saved_browse is not None:
-                await self.catalogue_turn(bridge, localized_catalogue(saved_browse))
+                period = requested_meal(saved_browse, localized=True)
+                localized_request = localized_catalogue(saved_browse, dish_context=bool(period))
+                if period:
+                    await self.meal_turn(
+                        bridge,
+                        period=period,
+                        portions=localized_request.portions,
+                        dish_query=localized_request.query,
+                    )
+                else:
+                    await self.catalogue_turn(bridge, localized_request)
             elif request := read_only_catalogue(normalize(resume_request)):
                 await self.catalogue_turn(bridge, request)
             else:
@@ -1213,23 +1267,14 @@ class Runner:
                 bridge, favourites=True, order_usual=normalized.startswith("order")
             )
             return
-        period = re.fullmatch(
-            r"(?:what(?:'s| is) good for|suggest something for|suggest|find me|show me) "
-            r"(breakfast|lunch|evening(?: snacks)?|dinner|late[ -]night)(?: options)?\??",
-            normalized,
-        )
-        if not period and interpretation.browse:
-            period = re.search(
-                r"\b(breakfast|lunch|evening(?: snacks)?|dinner|late[ -]night)\b", normalized
-            )
+        period = requested_meal(normalized, localized=interpretation.browse)
         if period or re.fullmatch(r"what should i eat right now\??", normalized):
-            value = period[1].split()[0].replace("-", "_") if period else None
-            if period and period[1] == "late night":
-                value = "late_night"
+            meal = localized_catalogue(normalized, dish_context=True)
             await self.meal_turn(
                 bridge,
-                period=MealPeriod(value) if value else None,
-                portions=localized_catalogue(normalized).portions,
+                period=period,
+                portions=meal.portions,
+                dish_query=meal.query if interpretation.browse else None,
             )
             return
         if SIMILAR_ORDER.fullmatch(normalized):

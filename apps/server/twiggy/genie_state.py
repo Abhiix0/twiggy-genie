@@ -51,6 +51,7 @@ class ConversationState(BaseModel):
     allergen_clarification: Literal["nuts", "label"] | None = None
     allergen_request: str | None = None
     localized_browse_request: str | None = None
+    unverified_ingredient: str | None = None
     budget_clarification: str | None = None
     budget_request: str | None = None
     quota_request: str | None = None

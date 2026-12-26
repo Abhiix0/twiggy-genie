@@ -420,23 +420,29 @@ def read_only_catalogue(text: str) -> CatalogueRequest | None:
     return None
 
 
-def localized_catalogue(text: str) -> CatalogueRequest:
+def localized_catalogue(text: str, *, dish_context: bool = False) -> CatalogueRequest:
     meal = CAP.sub("", ETA.sub("", FOOD_BUDGET.sub("", text)))
-    meal = EXCLUSION.split(meal, maxsplit=1)[0]
-    count = re.search(rf"\bfor ({QUANTITY})(?: people)?\b", meal)
+    meal = re.sub(
+        rf"{EXCLUSION.pattern}(?:any\s+|listed\s+)*{LABEL}(?:\s*(?:,|\band\b|\bor\b)\s*{LABEL})*",
+        " ",
+        meal,
+    )
+    count = re.search(rf"\bfor ({QUANTITY})(?: people| portions?| plates?)?\b", meal)
     portions = portion_count(count[1]) if count else 1
     if count:
         meal = meal[: count.start()] + meal[count.end() :]
     meal = re.sub(
         r"\b(?:vegetarian|veggie|veg|jain|mild|spicy|something|food|options|dinner|meal|"
-        r"breakfast|lunch|evening|snacks?|a|some|find|show|me|menu)\b",
+        r"breakfast|lunch|evening|snacks?|late[ -]night|ke liye|mein|me|with|"
+        r"a|some|find|show|menu|for|aur|and|lekin)\b",
         " ",
         meal,
     )
     meal = " ".join(meal.strip(" ,.!?").split())
-    for cuisine in Cuisine:
-        if meal in {cuisine.value.casefold(), cuisine.value.casefold() + " restaurants"}:
-            return CatalogueRequest(cuisine=cuisine, restaurants=True, portions=portions)
+    if not dish_context:
+        for cuisine in Cuisine:
+            if meal in {cuisine.value.casefold(), cuisine.value.casefold() + " restaurants"}:
+                return CatalogueRequest(cuisine=cuisine, restaurants=True, portions=portions)
     return CatalogueRequest(query=meal or None, portions=portions)
 
 
@@ -493,6 +499,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.allergen_clarification = None
         state.allergen_request = None
         state.localized_browse_request = None
+        state.unverified_ingredient = None
         state.budget_clarification = None
         state.budget_request = None
         state.quota_request = None
