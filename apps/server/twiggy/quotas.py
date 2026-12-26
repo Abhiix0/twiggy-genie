@@ -248,11 +248,8 @@ class LimitedProvider:
             + 2048
         )
         settings = self.quota.settings
-        request_ceiling = min(
-            settings.genie_provider_tokens_per_minute or settings.genie_provider_tokens_per_day,
-            settings.genie_provider_tokens_per_day,
-        )
-        if prompt + settings.genie_output_tokens > request_ceiling:
+        request_ceiling = settings.genie_provider_tokens_per_minute
+        if request_ceiling is not None and prompt + settings.genie_output_tokens > request_ceiling:
             raise DomainError(
                 422, "PROVIDER_REQUEST_TOO_LARGE", "Try a shorter request or a new conversation."
             )
