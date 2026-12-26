@@ -87,6 +87,8 @@ Suggested record fields: run_id, scenario_id, git_commit, dataset_sha256, model,
 - Deployed MCP Inspector transcript with tool enumeration/auth and real order; two independent eval users. Browser desktop/mobile core journey.
 
 ## 7. Historical P06 results
+
+P08.4 reruns the original 40 cases with the same manifest and scorer. Catalogue completeness, adversarial transactions and provider admission use separate regressions and do not enter the benchmark denominator. [P08.4 outcomes](p084-report.md#evaluation) · [Adversarial matrix](p084-adversarial-matrix.md)
 | Metric | Measured result |
 |---|---|
 | Live sample cases attempted | 0 of 40 |

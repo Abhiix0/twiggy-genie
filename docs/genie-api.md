@@ -40,6 +40,10 @@ The provider sees the authenticated delivery city in context, and its catalogue 
 
 ## Approval and recovery
 
+Genie extracts identifiable budget, ETA, diet and allergen constraints before asking a question. Concurrent upper bounds use the smallest value. Only an explicit budget revision can replace the conversation amount, and an already-bound cart cap remains authoritative. The commerce API uses inclusive whole-rupee upper limits, including for “under” and “below.” Genie asks for a whole-rupee total when a decimal or per-unit amount is ambiguous. An explicit per-person amount with a stated people count converts to a total for that group.
+
+Clarification keeps the unresolved request in the owned conversation. A resolved read-only search can resume with the full restrictions. A message used only to resolve an exclusion does not authorize adding an item. “Quota” in a food search asks about food budget versus AI allowance and resumes the search when the user chooses food budget.
+
 Ordinary approval uses an exact affirmative such as `yes` or the typed `approve` action. A quote over the profile budget requires a separate `approve budget` message or `approve_budget` action. Above ₹2,000 it also requires `approve high value` or `approve_high_value` after MCP records the high-value challenge. The public preview UUID binds typed actions to their displayed quote and stage. Genie records successful transmission of its confirmation event before admitting approval. Client code remains responsible for displaying that event. Conditional and quoted messages cannot authorize placement. An intervening non-approval message dismisses the pending quote so a later affirmative cannot apply to an earlier topic. Retrieve history to inspect a pending preview without starting a new turn.
 
 The app keeps the confirmation credential out of the model's schemas and requests. It sends exact acknowledgment arguments from stored user actions to existing MCP checkout. MCP enforces quote expiry, owner, current cart and profile versions, snapshot, policy, and single use. Genie uses the resulting committed order or actionable error to update history.
@@ -47,6 +51,8 @@ The app keeps the confirmation credential out of the model's schemas and request
 When a mutation loses its response, Genie does not repeat it. On the next turn it refreshes the cart or looks up an owned placement receipt bound to the pending confirmation digest. It reads the recovered order through `track_order`. An unresolved placement stays pending until a receipt is available or the quote expires. For interrupted streams, retrieve history and the latest cart/order before issuing a mutation with a new request ID.
 
 ## SSE events
+
+`recommendations` emits the ordered cards and `portions` together. History restores that same sequence while its cart and profile versions remain current. An unseen or obsolete ordinal asks for clarification. An explicit order ID in a cancellation must be valid before the commerce mutation is called. Contextual cancellation requires one owned active candidate.
 
 | Event | Payload |
 |---|---|

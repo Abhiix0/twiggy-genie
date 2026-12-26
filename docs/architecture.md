@@ -120,6 +120,8 @@ P02 uses the separate confirmation and placement operations in the [implemented 
 
 ## 6. Agent
 
+The Genie runner binds conversational restrictions independently of provider availability. A constraint clarification persists the known diet, allergens, budget and ETA before returning the question. Resume a recognized read-only request through the same authenticated MCP bridge. The current visible recommendation sequence carries catalogue IDs and portions and is bound to the profile and cart versions used to produce it. Checkout approval remains separate from both recommendation resolution and the model-facing tool set. [P08.4 verification](p084-report.md)
+
 P04 implements this flow with the existing FastAPI app, locked Python MCP SDK, and Groq chat-completions API. A PostgreSQL turn lease and idempotent request ID protect each conversation while network work runs outside transactions. The server streams safe tool traces and catalogue cards and keeps approval out of the model's tool list. The application checks explicit user consent and performs placement over the same MCP interface. [Implemented Genie API and protocol](genie-api.md)
 
 ### State and stages

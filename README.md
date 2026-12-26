@@ -12,6 +12,8 @@ P06.6 adds deterministic compound allergen handling and PostgreSQL-backed evalua
 
 The P08.3 production recheck verified public readiness, both official authenticated MCP client modes, cancellation before preparation, and the complete simulated delivery lifecycle on disposable evaluator accounts. Production ran `7e6bf30f6e0f3b95372ce2fd2faa4f5096f40f6b` on Render and Vercel, as confirmed in both dashboards. Hosted Groq activation requires verification of the Render key and current remaining Free allowance. Authenticated browser acceptance uses the disposable accounts after email confirmation. [P08.3 evidence](docs/p083-report.md) · [P08.1 history](docs/p08.1-report.md) · [Public frontend](https://twiggy-genie-rho-ecru.vercel.app) · [Public backend](https://twiggy-genie-api-ua19.onrender.com) · [Verified GitHub Actions run 51910309105](https://github.com/Abhiix0/twiggy-genie/actions/runs/51910309105)
 
+The P08.4 public probes confirmed readiness, configured frontend auth and all 13 tools in both official MCP modes. The latest hosted run on audited `main` (`1a386de`) failed at server pytest. The new changes require a separate hosted run after approval. [Current production evidence](docs/p084-report.md#independent-public-observations) · [Hosted run 51917822477](https://github.com/Abhiix0/twiggy-genie/actions/runs/51917822477)
+
 External evaluators mint a fresh bearer with `POST /api/eval/token` and send `Authorization: Bearer <token>` to the public backend's exact MCP endpoint. The official SDK discovered all eight mandatory tools and the four additional cart-editing tools in both supported protocol modes. [Public MCP](https://twiggy-genie-api-ua19.onrender.com/mcp) · [SDK smoke and client configuration](docs/p03-mcp.md)
 
 The token request accepts `{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}`. An external MCP client uses Streamable HTTP with the endpoint above and the returned bearer. This read-only smoke command mints its own evaluator token and lists tools, searches the catalogue and opens a menu.
@@ -38,6 +40,8 @@ uv run --locked python -m twiggy.eval_runner --mode fixture --output ../../.loca
 Use a fresh output directory for each run. P08.2 recorded 10 of 10 passes in the priority fixture rerun and 24 of 40 in the full fixture run, with zero observed violations or unauthorized orders. The unchanged competition manifest and scorer were used. Live P08.2 verification remains open. [P08.2 regression results and walkthrough](docs/p08.2-report.md)
 
 P08.3 reran the full unchanged suite deterministically. It recorded 24 passes (60%), nine safe-unavailable outcomes, seven task failures, zero provider errors, zero constraint violations, and zero unauthorized orders. The fixture averaged 2.375 MCP calls and 1.263 seconds per case. There was no live provider rerun. [P08.3 evaluation and walkthrough](docs/p083-report.md#evaluation)
+
+The final P08.4 code reran all 40 original intents with the unchanged scorer. It recorded **29 strict passes (72.5%)**, 11 safe-unavailable outcomes, and zero task failures, provider errors, infrastructure errors, observed constraint violations or unauthorized orders. It averaged 2.375 MCP calls and 1.970 seconds per case, with a 3.660-second P95. The historical live baseline remains separate. [P08.4 evaluation](docs/p084-report.md#evaluation) · [Adversarial matrix](docs/p084-adversarial-matrix.md) · [Manual acceptance](docs/p084-manual-acceptance.md)
 
 ## Run locally
 

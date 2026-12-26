@@ -1,5 +1,9 @@
 # AI usage log
 
+## P08.4
+
+Abhi supplied the independent P08.3 audit, competition constraints and release boundaries. Codex reproduced the reported failures from the archived code, implemented the local changes and independent regressions, and ran the pinned evaluation and release checks. The provider admission tests used the actual application requests with an instrumented substitute. No live model calls or hosted configuration changes were made in this phase. [P08.4 evidence](p084-report.md)
+
 ## P06.5
 
 Abhi supplied the generated catalogue and decorative artwork and set the visual direction. Codex inspected the six references, implemented canonical image resolution and the delivery form, refined the existing layouts, and exercised them through the local PostgreSQL and deterministic provider browser fixture. P06.5 did not use a live model or generate additional artwork. [P06.5 verification](p065-report.md)

@@ -130,4 +130,6 @@ Never expose stack traces, raw SQL, foreign data or tokens.
 
 ## 7. Verification
 
+The P08.4 model-facing schema projection is internal to Genie. The official `tools/list` contract still exposes the full 13 typed tools. The catalogue matrix uses the SDK over loopback for all 96 city/cuisine/filter combinations and every seeded menu. The cancellation tool still validates ownership and the order’s stored preparation deadline within the transaction. [P08.4 traceability](p084-adversarial-matrix.md)
+
 Use the [local and external-client walkthrough](p03-mcp.md) and the [P03 phase report](p03-report.md). Public-origin verification remains open.
