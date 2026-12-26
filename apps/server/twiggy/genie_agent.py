@@ -1094,6 +1094,7 @@ class Runner:
 
     async def dispatch(self, bridge: McpBridge, text: str, approval: Approval | None) -> None:
         state = self.turn.state
+        question_form = text.rstrip().endswith("?")
         interpretation = LanguageTurn(text) if approval else interpret(text)
         self.hinglish = interpretation.hinglish
         text = interpretation.text
@@ -1325,6 +1326,11 @@ class Runner:
             return
         for name in ("track_order", "cancel_order"):
             if intent.tools == {name}:
+                if name == "cancel_order" and question_form and not self.voice:
+                    self.clarify(
+                        "Would you like to cancel? Open that order and choose Cancel order."
+                    )
+                    return
                 try:
                     identity = mentioned_order(
                         text, state.last_order_id if name == "track_order" else None
@@ -1347,19 +1353,27 @@ class Runner:
                 if identity is None:
                     self.clarify("Which order ID should I use?")
                     return
-                if name == "cancel_order":
+                tool = "track_order" if name == "cancel_order" and self.voice else name
+                if tool == "cancel_order":
                     state.order_uncertain = identity
                     await self.checkpoint()
                 try:
-                    result = await self.tool(bridge, name, {"order_id": str(identity)})
+                    result = await self.tool(bridge, tool, {"order_id": str(identity)})
                 except DomainError as error:
-                    if name == "cancel_order" and error.code != "WRITE_UNCERTAIN":
+                    if tool == "cancel_order" and error.code != "WRITE_UNCERTAIN":
                         state.order_uncertain = None
                     raise
                 state.order_uncertain = None
                 state.last_order_id = UUID(result["order_id"])
                 self.emit("order_status", private_order_projection(result))
-                self.say(f"The current order status is {result['status']}.")
+                if name == "cancel_order" and self.voice:
+                    self.say(
+                        "Use Cancel order on this order’s tracking card to review and confirm."
+                        if result["cancellable"]
+                        else "This order is past the cancellation window."
+                    )
+                else:
+                    self.say(f"The current order status is {result['status']}.")
                 return
         if intent.tools == {"clear_cart"}:
             await self.tool(bridge, "clear_cart", {"expected_version": self.cart["version"]})
