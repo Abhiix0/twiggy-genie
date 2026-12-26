@@ -27,6 +27,7 @@ test("catalogue filters intersect and survive refresh, pagination and menu navig
   const second = catalogue();
   await page.getByRole("button", { name: "Next", exact: true }).click();
   expect(new URL((await second).url()).searchParams.get("offset")).toBe("8");
+  await expect(page).toHaveURL(/[?&]offset=8(?:&|$)/);
   await expect(page.getByText("Page 2", { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByText("Page 2", { exact: true })).toBeVisible();
@@ -227,6 +228,38 @@ test("real discovery, menu, cart, checkout and cancellable order", async ({ page
   expect((await (await page.request.get("/api/commerce/orders")).json()).total_count).toBe(1);
 });
 
+test("Profile shows owned recent orders and reorders only into the cart", async ({ page, browser }) => {
+  await onboard(page);
+  await page.goto("/profile");
+  await expect(page.getByRole("heading", { name: "No orders yet" })).toBeVisible();
+  await page.goto("/");
+  await openRestaurant(page);
+  await addFirst(page);
+  await page.goto("/cart");
+  await page.getByRole("button", { name: "Review order" }).click();
+  await page.getByRole("dialog", { name: "Review your order" }).getByRole("button", { name: /^Confirm order/ }).click();
+  await expect(page).toHaveURL(/\/orders\/[a-f0-9-]+$/);
+  const id = new URL(page.url()).pathname.split("/").at(-1);
+  await page.goto("/profile");
+  const recent = page.getByRole("region", { name: "Recent orders" });
+  await expect(recent.getByRole("link", { name: "View order" })).toHaveAttribute("href", `/orders/${id}`);
+  await screenshot(page, "p083-profile-1440");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await screenshot(page, "p083-profile-390");
+  await recent.getByRole("button", { name: "Reorder" }).click();
+  await page.getByRole("dialog", { name: "Reorder these dishes?" }).getByRole("button", { name: "Add these dishes" }).click();
+  await expect(page).toHaveURL(/\/cart$/);
+  expect((await (await page.request.get("/api/commerce/cart")).json()).items).toHaveLength(1);
+  expect((await (await page.request.get("/api/commerce/orders")).json()).total_count).toBe(1);
+  const other = await browser.newPage({ viewport: {width:390, height:844} });
+  try {
+    await onboard(other);
+    await other.goto("/profile");
+    await expect(other.getByRole("heading", { name: "No orders yet" })).toBeVisible();
+    expect((await other.request.get(`/api/commerce/orders/${id}`)).status()).toBe(404);
+  } finally { await other.context().close(); }
+});
+
 test("separate manual budget and high-value acknowledgments", async ({ page }) => {
   await onboard(page, { budget: 1 });
   await openRestaurant(page);
@@ -342,6 +375,38 @@ test("responsive navigation and accessible mobile cart sheet", async ({ page }) 
   await composer.scrollIntoViewIfNeeded();
   await expect(composer).toBeFocused();
   await expect(composer).toBeInViewport();
+});
+
+test("reduced motion keeps catalogue actions and Genie composer accessible", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await onboard(page);
+  const card = page.locator(".restaurant-card").first();
+  await expect(card).toBeVisible();
+  expect(await card.evaluate((element) => Number.parseFloat(getComputedStyle(element).animationDuration))).toBeLessThan(0.01);
+  await page.goto("/genie");
+  const composer = page.getByRole("textbox", { name: "Message Genie" });
+  await composer.focus();
+  await expect(composer).toBeVisible();
+  await screenshot(page, "p083-genie-360-reduced-motion");
+});
+
+test("Genie transport failure restores the composer without replaying a message", async ({ page }) => {
+  await onboard(page);
+  await page.goto("/genie");
+  let blocked = 0;
+  const endpoint = /\/api\/commerce\/genie\/conversations\/[^/]+\/messages$/;
+  await page.route(endpoint, (route) => { blocked += 1; return route.abort("failed"); }, { times: 1 });
+  await send(page, "Order a vegetarian lunch");
+  await expect(page.getByRole("alert").filter({ hasText: "Connection interrupted" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop generation" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Refresh conversation and cart" }).click();
+  await send(page, "Show my cart");
+  await expect(page.getByText("Here is the current cart.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Order a vegetarian lunch", { exact: true })).toHaveCount(0);
+  expect(blocked).toBe(1);
+  expect((await (await page.request.get("/api/commerce/orders")).json()).total_count).toBe(0);
+  expect((await (await page.request.get("/api/commerce/cart")).json()).items).toEqual([]);
 });
 
 test("opt-in location saves an address on mobile and restores it after reload", async ({ page, context }) => {
