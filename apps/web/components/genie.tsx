@@ -17,6 +17,7 @@ const tools: Record<string, string> = {
   add_to_cart: "Adding to your cart", update_cart_item: "Updating quantity", remove_from_cart: "Removing a dish",
   replace_cart_item: "Replacing a dish", clear_cart: "Clearing your cart", preview_order: "Preparing your quote",
   place_order: "Submitting the order", track_order: "Checking your order", cancel_order: "Cancelling the order",
+  list_orders: "Reading your recent orders",
 };
 const stageLabel = { ordinary: "Approve this quote", budget: "Approve budget overage", high_value: "Confirm high-value order" } as const;
 const stageAction = { ordinary: "approve", budget: "approve_budget", high_value: "approve_high_value" } as const;
@@ -66,13 +67,15 @@ function Workspace() {
   const [selected, setSelected] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [overlay, setOverlay] = useState<Draft | null>(null);
-  const [liveCards, setLiveCards] = useState<Rec[]>([]);
+  const [liveCards, setLiveCards] = useState<Rec[] | null>(null);
   const [liveStatus, setLiveStatus] = useState<Order | null>(null);
   const [liveQuote, setLiveQuote] = useState<PendingQuote | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [problem, setProblem] = useState("");
+  const [turnStatus, setTurnStatus] = useState("");
+  const [reconciling, setReconciling] = useState(false);
   const [listing, setListing] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(false);
   const controller = useRef<AbortController | null>(null);
@@ -80,6 +83,8 @@ function Workspace() {
   const selection = useRef<string | null>(null);
   const activeTurn = useRef<string | null>(null);
   const messages = useRef<HTMLDivElement>(null);
+  const layout = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLFormElement>(null);
   const follow = useRef(true);
   const requestCount = useRef(0);
 
@@ -117,10 +122,12 @@ function Workspace() {
       if (count === requestCount.current && selection.current === id && !signal?.aborted) {
         setHistory(value);
         setLiveQuote(value.conversation.pending);
+        return true;
       }
     } catch (error) {
       if (count === requestCount.current && selection.current === id && !signal?.aborted) setProblem(errorText(error));
     } finally { if (count === requestCount.current && !signal?.aborted) setHistoryLoading(false); }
+    return false;
   }, []);
 
   useEffect(() => {
@@ -130,6 +137,20 @@ function Workspace() {
     return () => abort.abort();
   }, [selected, loadHistory]);
   useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const sync = () => {
+      if (!layout.current) return;
+      const keyboard = window.matchMedia("(max-width: 767px)").matches &&
+        window.innerHeight - viewport.height > 120 && composer.current?.contains(document.activeElement);
+      layout.current.dataset.keyboard = keyboard ? "open" : "closed";
+      layout.current.style.setProperty("--genie-visible-height", `${Math.round(viewport.height)}px`);
+      if (keyboard) composer.current?.scrollIntoView({ block: "nearest" });
+    };
+    viewport.addEventListener("resize", sync);
+    return () => viewport.removeEventListener("resize", sync);
+  }, []);
   useEffect(() => {
     const viewport = messages.current;
     if (viewport && follow.current) viewport.scrollTop = viewport.scrollHeight;
@@ -143,7 +164,8 @@ function Workspace() {
     follow.current = true;
     selection.current = id;
     setSelected(id); setBusy(false); setProblem(""); setHistory(null); setHistoryLoading(true);
-    setOverlay(null); setLiveCards([]); setLiveStatus(null); setLiveQuote(null);
+    setOverlay(null); setLiveCards(null); setLiveStatus(null); setLiveQuote(null);
+    setTurnStatus(""); setReconciling(false);
     void session.reloadCart();
   };
 
@@ -165,11 +187,11 @@ function Workspace() {
     const id = selection.current;
     const turn = activeTurn.current;
     const current = controller.current;
+    current?.abort();
     if (id && turn) {
       try { await api(basePath + "/" + id + "/turns/" + turn + "/cancel", { method: "POST" }); }
       catch { /* Abort and reconcile even if the cancel response was interrupted. */ }
     }
-    current?.abort();
   };
 
   const start = async (text?: string, approve?: { preview_id: string; action: string }) => {
@@ -177,7 +199,7 @@ function Workspace() {
     const active = new AbortController();
     controller.current = active;
     follow.current = true;
-    setBusy(true); setProblem("");
+    setBusy(true); setProblem(""); setTurnStatus(""); setLiveCards(null);
     let id = selection.current;
     try {
       if (!id) {
@@ -216,20 +238,28 @@ function Workspace() {
             setLiveStatus(event.payload);
             if (event.type === "order_placed") setLiveQuote(null);
             break;
-          case "error": setProblem(event.payload.message); break;
+          case "error": setProblem(event.payload.message); setTurnStatus("Request failed"); break;
+          case "done": setTurnStatus(event.payload.outcome === "completed" ? "Response complete" :
+            event.payload.outcome === "cancelled" ? "Response stopped" : "Check conversation state"); break;
         }
       });
     } catch (error) {
-      if (controller.current === active) setProblem(active.signal.aborted ?
+      if (controller.current === active) {
+        setTurnStatus(active.signal.aborted ? "Response stopped" : "Check conversation state");
+        setProblem(active.signal.aborted ?
         "Generation stopped. Check conversation history and the cart before retrying." :
         error instanceof ApiError ? errorText(error) : "The stream was interrupted. Check your cart and history before retrying.");
+      }
     } finally {
       if (controller.current === active) {
-        if (id && selection.current === id) await loadHistory(id);
-        await session.reloadCart();
+        setReconciling(true);
+        const [restored] = await Promise.all([
+          id && selection.current === id ? loadHistory(id) : Promise.resolve(false), session.reloadCart(),
+        ]);
         if (controller.current === active) {
-          controller.current = null; activeTurn.current = null; setBusy(false);
+          controller.current = null; activeTurn.current = null; setBusy(false); setReconciling(false);
           setOverlay(null);
+          if (restored) setLiveCards(null);
           void loadList();
         }
       }
@@ -242,7 +272,9 @@ function Workspace() {
     if (text && !busy) void start(text);
   };
   const turns = history?.conversation.id === selected ? history.turns : [];
-  return <div className="genie-layout">
+  const cards = liveCards ?? history?.recommendations ?? [];
+  const portions = history?.recommendation_portions ?? 1;
+  return <div className="genie-layout" ref={layout}>
     <section className="panel chat">
       <header className="chat-heading"><GenieArt size={120} /><div><h1>Your wish, <em>my dish.</em></h1><p>Tell Genie what you’re craving.</p></div></header>
       <div className="conversation-bar">
@@ -270,17 +302,22 @@ function Workspace() {
           <p className="bubble assistant" aria-live="polite">{overlay.text || "Working on your request…"}</p>
           <ToolTrace traces={overlay.tools} />
         </div>}
-        {liveCards.length > 0 && <section className="stack compact-stack"><h2>From the catalogue</h2><div className="card-grid chat-cards">
-          {liveCards.map((dish) => <DishCard key={dish.dish_id} dish={dish} restaurant={dish.restaurant_name}
-            constraints={history?.conversation.constraints} disabled={busy || !history} />)}
-        </div><p className="help">Illustrative food imagery. Check listed allergens before ordering.</p></section>}
+        {cards.length > 0 && <section className="stack compact-stack"><h2>From the catalogue</h2>
+          {portions > 1 && <p className="help">Options for {portions} portions. Card prices are per portion.</p>}
+          <ol className="card-grid chat-cards recommendation-list">
+            {cards.map((dish, index) => <li key={dish.dish_id}><span className="recommendation-number" aria-label={`Recommendation ${index + 1}`}>{index + 1}</span>
+              <DishCard dish={dish} restaurant={dish.restaurant_name} constraints={history?.conversation.constraints} disabled={busy || !history} quantity={portions} /></li>)}
+          </ol><p className="help">Illustrative food imagery. Check listed allergens before ordering.</p>
+          {!busy && cards.length > 1 && <button className="text-button" onClick={() => setInput("Add the second one")}>Add the second one</button>}</section>}
         {liveQuote && <PendingApproval pending={liveQuote} busy={busy} submit={(preview_id, action) => void start(undefined, { preview_id, action })} />}
         {liveStatus && <aside className="success-banner row between"><span>{statusText[liveStatus.status] ?? "Order updated"} · {inr(liveStatus.total_paise)}</span>
           <Link href={"/orders/" + liveStatus.order_id}><CalendarClock size={17} /> Track order</Link></aside>}
         {!liveStatus && history?.conversation.last_order_id && <Link className="button secondary small" href={"/orders/" + history.conversation.last_order_id}>View latest order</Link>}
-        <Notice message={problem} retry={selected ? () => { void loadHistory(selected); void session.reloadCart(); } : () => void loadList()} />
+        <Notice message={problem} retryLabel={selected ? "Refresh conversation and cart" : "Reload conversations"}
+          retry={selected ? () => { setProblem(""); void loadHistory(selected); void session.reloadCart(); } : () => void loadList()} />
       </div>
-      <form className="composer" onSubmit={send}>
+      {(turnStatus || reconciling) && <p className="help turn-status" role="status">{reconciling ? "Refreshing your conversation and cart…" : turnStatus}</p>}
+      <form className="composer" ref={composer} onSubmit={send}>
         <span className="icon-tile"><WandSparkles size={19} /></span>
         <textarea aria-label="Message Genie" placeholder="Tell Genie what you crave…" value={input} rows={1} maxLength={2000}
           onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {

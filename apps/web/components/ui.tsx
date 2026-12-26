@@ -30,9 +30,9 @@ export function PanelEmpty({ title, children, art }: { title: string; children?:
   return <section className="panel empty">{art ?? <div className="icon-tile"><ShoppingBag size={22} /></div>}<h2>{title}</h2>{children}</section>;
 }
 
-export function Notice({ message, retry }: { message: string; retry?: () => void }) {
+export function Notice({ message, retry, retryLabel = "Try again" }: { message: string; retry?: () => void; retryLabel?: string }) {
   if (!message) return null;
-  return <div className="notice" role="alert"><span>{message}</span>{retry && <button className="text-button" onClick={retry}>Try again</button>}</div>;
+  return <div className="notice" role="alert"><span>{message}</span>{retry && <button className="text-button" onClick={retry}>{retryLabel}</button>}</div>;
 }
 
 export function Protected({ children, onboarding = false }: { children: ReactNode; onboarding?: boolean }) {
@@ -87,14 +87,14 @@ export function Dietary({ dish }: { dish: Pick<Dish, "veg_type" | "jain_friendly
   </div>;
 }
 
-export function AddDish({ dish, constraints, disabled }: { dish: Pick<Dish, "available" | "constraint_match" | "name" | "dish_id">; constraints?: CartConstraints; disabled?: boolean }) {
+export function AddDish({ dish, constraints, disabled, quantity }: { dish: Pick<Dish, "available" | "constraint_match" | "name" | "dish_id">; constraints?: CartConstraints; disabled?: boolean; quantity?: number }) {
   const { mutateCart, notify, pending } = useSession();
   const [problem, setProblem] = useState("");
   const [conflict, setConflict] = useState(false);
   const add = async () => {
     setProblem("");
     try {
-      await mutateCart({ type: "add", dishId: dish.dish_id, constraints });
+      await mutateCart({ type: "add", dishId: dish.dish_id, constraints, quantity });
       notify("Added " + dish.name + " to your cart.");
     } catch (error) {
       if (error instanceof ApiError && error.code.includes("RESTAURANT_CONFLICT")) setConflict(true);
@@ -123,7 +123,7 @@ export function AddDish({ dish, constraints, disabled }: { dish: Pick<Dish, "ava
   </>;
 }
 
-export function DishCard({ dish, restaurant, constraints, disabled }: { dish: Dish; restaurant?: string; constraints?: CartConstraints; disabled?: boolean }) {
+export function DishCard({ dish, restaurant, constraints, disabled, quantity }: { dish: Dish; restaurant?: string; constraints?: CartConstraints; disabled?: boolean; quantity?: number }) {
   return <article className="dish-card panel">
     <CatalogueImage src={dishImage(dish.dish_id)} alt={"Illustration of " + dish.name} />
     <div className="card-body">
@@ -131,7 +131,7 @@ export function DishCard({ dish, restaurant, constraints, disabled }: { dish: Di
       <h3>{dish.name}</h3>
       <div className="facts"><span><Clock3 size={15} />{minutes(dish.eta_minutes)}</span><span><Star size={15} className="star" />{dish.rating.toFixed(1)}</span></div>
       <Dietary dish={dish} />
-      <div className="row between card-action"><strong>{inr(dish.price_paise)}</strong><AddDish dish={dish} constraints={constraints} disabled={disabled} /></div>
+      <div className="row between card-action"><strong>{inr(dish.price_paise)}</strong><AddDish dish={dish} constraints={constraints} disabled={disabled} quantity={quantity} /></div>
     </div>
   </article>;
 }

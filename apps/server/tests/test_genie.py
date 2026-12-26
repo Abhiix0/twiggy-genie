@@ -116,6 +116,60 @@ def payload(events: list[Payload], name: str) -> Payload:
     return result
 
 
+def test_disabled_provider_grounded_discovery_ordinals_and_owned_history(
+    database_url: SecretStr,
+) -> None:
+    async def workflow() -> None:
+        async with server(database_url, None) as http:
+            token = await mint(http, budget=900)
+            identity = await new_conversation(http, token)
+            biryani = await stream(
+                http, token, identity, "Show me biryani restaurants within my current budget."
+            )
+            assert payload(biryani, "recommendations")["items"]
+            response = await stream(
+                http, token, identity, "Suggest a vegetarian dinner for two under ₹500."
+            )
+            cards = payload(response, "recommendations")["items"]
+            assert len(cards) >= 2
+            assert all(
+                dish["veg_type"] == "veg"
+                and "peanut" not in dish["allergens"]
+                and 2 * dish["price_paise"] <= 50000
+                for dish in cards
+            )
+            added = await stream(http, token, identity, "Add the second one.")
+            line = payload(added, "cart_updated")["items"][0]
+            assert line["dish"]["dish_id"] == cards[1]["dish_id"] and line["quantity"] == 2
+            removed = await stream(http, token, identity, "Remove the first item.")
+            assert payload(removed, "cart_updated")["items"] == []
+            await stream(http, token, identity, "Add the second one.")
+            preview = await stream(http, token, identity, "Order this.")
+            quote = payload(preview, "confirmation_required")["quote"]
+            assert quote["items"][0]["quantity"] == 2
+            auth = headers(token)
+            assert (await http.get("/api/orders", headers=auth)).json()["total_count"] == 0
+            shown = await stream(http, token, identity, "Show my cart.")
+            assert payload(shown, "cart_updated")["total_paise"] == quote["total_paise"]
+            placed = payload(
+                await stream(http, token, identity, "Yes, place the order."), "order_placed"
+            )
+            replay = await stream(http, token, identity, "Yes, place the order.")
+            assert payload(replay, "error")["code"] == "APPROVAL_REQUIRED"
+            past = await stream(
+                http, token, await new_conversation(http, token), "What did I order last time?"
+            )
+            assert payload(past, "order_status")["order_id"] == placed["order_id"]
+            visitor = await mint(http)
+            other = await stream(
+                http, visitor, await new_conversation(http, visitor), "Show my recent orders."
+            )
+            assert "haven’t placed" in payload(other, "text_delta")["delta"]
+            assert (await http.get("/api/orders", headers=auth)).json()["total_count"] == 1
+
+    asyncio.run(workflow())
+
+
 @pytest.mark.parametrize(
     "text",
     [

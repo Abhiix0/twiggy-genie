@@ -55,6 +55,8 @@ class ConversationState(BaseModel):
     cart_uncertain: bool = False
     order_uncertain: UUID | None = None
     recommendations: list[dict[str, object]] = Field(default_factory=list)
+    recommendation_portions: int = 1
+    selected_dish_id: str | None = None
     cuisine: Cuisine | None = None
     min_spice: int | None = None
     max_spice: int | None = None
@@ -108,6 +110,8 @@ class TurnView(BaseModel):
 class History(BaseModel):
     conversation: ConversationView
     turns: list[TurnView]
+    recommendations: list[dict[str, object]]
+    recommendation_portions: int
 
 
 @dataclass(frozen=True)
@@ -203,8 +207,11 @@ class Store:
                         outcome=run.outcome,
                     )
                 )
+            state = state_for(conversation)
             return History(
                 conversation=public_view(conversation),
+                recommendations=state.recommendations,
+                recommendation_portions=state.recommendation_portions,
                 turns=[
                     TurnView(
                         id=t.id,

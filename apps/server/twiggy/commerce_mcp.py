@@ -24,8 +24,15 @@ from twiggy.config import Settings
 from twiggy.errors import DomainError
 from twiggy.identity import Principal
 from twiggy.order_clock import Clock
-from twiggy.order_lifecycle import cancel_order, track_order
-from twiggy.order_schemas import ConsentResult, OrderView, PlacementInput, Preview, PreviewInput
+from twiggy.order_lifecycle import cancel_order, list_orders, track_order
+from twiggy.order_schemas import (
+    ConsentResult,
+    OrderFilters,
+    OrderView,
+    PlacementInput,
+    Preview,
+    PreviewInput,
+)
 from twiggy.orders import place_mcp_order
 from twiggy.schemas import (
     AddItem,
@@ -275,6 +282,14 @@ def commerce_tools(settings: Settings, clock: Clock) -> list[Tool]:
             Success[OrderView],
             place,
             destructive=True,
+            idempotent=True,
+        ),
+        bind_tool(
+            "list_orders",
+            "Read recent orders belonging to the authenticated caller.",
+            OrderFilters,
+            Success[Page[OrderView]],
+            lambda db, uid, data: list_orders(db, uid, data, clock=clock),
             idempotent=True,
         ),
         bind_tool(

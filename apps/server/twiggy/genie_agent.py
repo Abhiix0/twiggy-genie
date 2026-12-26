@@ -16,7 +16,13 @@ from twiggy.errors import DomainError
 from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
     COMMERCE_FEEDBACK,
+    FOOD_BUDGET,
+    LAST_ORDER,
     NAMED_ORDER,
+    ORDER_HISTORY,
+    ORDINAL_ACTION,
+    ORDINALS,
+    SIMILAR_ORDER,
     SWAP_TARGET,
     SYSTEM,
     TOOL_RECOVERY,
@@ -33,6 +39,7 @@ from twiggy.genie_policy import (
     outside_delivery_city,
     portion_count,
     quantity_edit,
+    read_only_catalogue,
     text_approval,
 )
 from twiggy.genie_provider import Payload, Provider, ProviderReply
@@ -457,7 +464,8 @@ class Runner:
 
     async def catalogue_turn(self, bridge: McpBridge, request: CatalogueRequest) -> None:
         state = self.turn.state
-        if request.quantity is not None and not 1 <= request.quantity <= MAX_LINE_QUANTITY:
+        portions = request.portions if request.quantity is None else request.quantity
+        if not 1 <= portions <= MAX_LINE_QUANTITY:
             self.clarify(f"How many portions would you like, from 1 to {MAX_LINE_QUANTITY}?")
             return
         if request.quantity is not None and self.cart["items"]:
@@ -472,13 +480,14 @@ class Runner:
         if request.cuisine:
             args["cuisine"] = request.cuisine
         cap = state.constraints.max_total
-        if request.quantity and cap is not None:
-            args["max_price"] = cap // request.quantity
+        if cap is not None:
+            args["max_price"] = cap // portions
         result = await self.tool(bridge, "search_restaurants", args)
         matches = recommendations("search_restaurants", result)
         if request.query:
             matches = [dish for dish in matches if request.query in normalize(dish["name"])]
         state.recommendations = matches
+        state.recommendation_portions = portions
         state.clarification = None
         if request.quantity and matches:
             chosen = (
@@ -502,15 +511,26 @@ class Runner:
                     else "I found no matching curry alternative."
                 )
             )
+        elif request.restaurants and matches:
+            names = list(dict.fromkeys(dish["restaurant_name"] for dish in matches))
+            self.say("Matching restaurants: " + ", ".join(names) + ". Here are eligible dishes.")
+        elif matches and portions > 1:
+            self.say(
+                f"These choices fit {portions} portions of one dish. Card prices are per portion."
+            )
         elif matches:
             self.say("These dishes match your filters. Check the listed allergens and ETA.")
         else:
-            subject = "desserts" if request.cuisine else "dishes"
+            subject = "restaurants" if request.restaurants else "dishes"
             self.say(
                 f"I found no matching {subject} in your delivery city within your constraints."
             )
 
     async def prepare_order(self, bridge: McpBridge, dish_id: str, quantity: int) -> None:
+        await self.add_choice(bridge, dish_id, quantity)
+        await self.preview(bridge)
+
+    async def add_choice(self, bridge: McpBridge, dish_id: str, quantity: int) -> None:
         await self.tool(
             bridge,
             "add_to_cart",
@@ -524,7 +544,119 @@ class Runner:
                 self.turn.state.constraints,
             ),
         )
-        await self.preview(bridge)
+        self.turn.state.selected_dish_id = dish_id
+
+    async def cheaper_choices(self, bridge: McpBridge) -> None:
+        state = self.turn.state
+        lines = self.cart["items"]
+        if len(lines) == 1:
+            item, portions = lines[0]["dish"], lines[0]["quantity"]
+        elif not lines and len(state.recommendations) == 1:
+            item, portions = state.recommendations[0], state.recommendation_portions
+        else:
+            self.clarify("Which dish should I look for a cheaper alternative to?")
+            return
+        price = item["price_paise"]
+        if not isinstance(price, int) or price < 1:
+            self.say("I couldn’t verify a lower price for this dish.")
+            return
+        filters = self.catalogue_arguments(
+            "get_menu",
+            {
+                "restaurant_id": item["restaurant_id"],
+                "max_price": (price - 1) // PAISE_PER_RUPEE,
+            },
+        )
+        if state.constraints.max_total is not None:
+            filters["max_price"] = min(
+                filters["max_price"], state.constraints.max_total // portions
+            )
+        data = await self.tool(bridge, "get_menu", filters)
+        matches = recommendations("get_menu", data)
+        state.recommendations = matches
+        state.recommendation_portions = portions
+        self.emit("recommendations", {"items": matches})
+        self.say(
+            "These lower-priced dishes match your filters at the same restaurant."
+            if matches
+            else "I found no cheaper dish at the same restaurant within your filters."
+        )
+
+    async def order_history_turn(self, bridge: McpBridge, text: str) -> None:
+        history = await self.tool(bridge, "list_orders", {"limit": 4})
+        orders = history["items"]
+        if not orders:
+            self.say("You haven’t placed an order yet. I can help you find a meal.")
+            return
+        if ORDER_HISTORY.fullmatch(text):
+            rows = [
+                f"{order['restaurant_name']} · {order['status'].replace('_', ' ').lower()}"
+                for order in orders
+            ]
+            self.say("Recent orders: " + "; ".join(rows) + ". Open Orders to see the details.")
+            return
+        if LAST_ORDER.fullmatch(text):
+            last = orders[0]
+            self.emit("order_status", private_order_projection(last))
+            items = ", ".join(f"{item['quantity']} × {item['name']}" for item in last["items"])
+            self.say(f"Your last order from {last['restaurant_name']} included {items}.")
+            return
+        previous = next((order for order in orders if order["status"] != "CANCELLED"), None)
+        if previous is None:
+            self.say("Your recent orders were cancelled. I can look for a fresh match.")
+            return
+        try:
+            filters = self.catalogue_arguments(
+                "get_menu", {"restaurant_id": previous["restaurant_id"]}
+            )
+            data = await self.tool(bridge, "get_menu", filters)
+            matches = recommendations("get_menu", data)
+        except DomainError as error:
+            if error.code != "NOT_FOUND":
+                raise
+            matches = []
+        self.turn.state.recommendations = matches
+        self.turn.state.recommendation_portions = 1
+        self.emit("recommendations", {"items": matches})
+        if not matches:
+            self.say(
+                "I couldn’t find eligible dishes from your recent restaurant in this delivery city."
+            )
+        else:
+            self.say(
+                "These dishes from your recent restaurant match your current filters. "
+                "Choose a dish, or open Orders to review the original basket."
+            )
+
+    async def choose_ordinal(self, bridge: McpBridge, verb: str, index: int) -> None:
+        state = self.turn.state
+        if verb == "remove":
+            lines = self.cart["items"]
+            if index >= len(lines):
+                self.clarify("Which item in your current cart should I remove?")
+                return
+            await self.tool(
+                bridge,
+                "remove_from_cart",
+                {
+                    "dish_id": lines[index]["dish"]["dish_id"],
+                    "expected_version": self.cart["version"],
+                },
+            )
+            self.say("I removed that item from your cart.")
+            return
+        if index >= len(state.recommendations):
+            self.clarify("Which recommendation do you mean? I can look up fresh options.")
+            return
+        choice = str(state.recommendations[index]["dish_id"])
+        if verb == "order":
+            if self.cart["items"]:
+                self.clarify("Should I preview your current cart or add that recommendation first?")
+                return
+            await self.prepare_order(bridge, choice, state.recommendation_portions)
+        else:
+            await self.add_choice(bridge, choice, state.recommendation_portions)
+            self.say("I added the selected recommendation to your cart.")
 
     async def plan(
         self,
@@ -544,14 +676,15 @@ class Runner:
                 "Live Genie is disabled for evaluators. You can still use MCP and the menu.",
             )
         if provider is None:
-            disabled = (
-                self.settings.genie_provider_mode == "disabled"
-                or self.settings.app_env == "production"
+            disabled = self.settings.genie_provider_mode == "disabled" or (
+                self.settings.genie_provider_mode == "auto"
+                and self.settings.app_env == "production"
             )
             raise DomainError(
                 503,
                 "PROVIDER_DISABLED" if disabled else "PROVIDER_NOT_CONFIGURED",
-                "Genie's model is offline. You can still use the menu and cart.",
+                "Genie’s model is unavailable for this request. Try a specific cuisine, "
+                "your recent orders, or your cart.",
             )
         definitions = await bridge.definitions(allowed)
         context = json.dumps(
@@ -767,6 +900,7 @@ class Runner:
                         if matches or not self.final_dishes:
                             self.final_dishes = matches
                             self.turn.state.recommendations = matches
+                            self.turn.state.recommendation_portions = 1
                         self.emit(
                             "recommendations",
                             {
@@ -839,6 +973,14 @@ class Runner:
                 )
             await self.process_approval(bridge, pending, action, approval)
             return
+        normalized = normalize(text)
+        if normalized in {"show my cart", "view my cart", "what's in my cart"}:
+            self.emit("cart_updated", self.cart)
+            self.say("Here is the current cart.")
+            return
+        if ORDER_HISTORY.fullmatch(normalized) or LAST_ORDER.fullmatch(normalized):
+            await self.order_history_turn(bridge, normalized)
+            return
         if pending is not None:
             self.invalidate("invalidated")
             await self.checkpoint()
@@ -850,9 +992,33 @@ class Runner:
             return
         if outside_delivery_city(text, self.turn.delivery_city):
             raise DomainError(409, "CITY_MISMATCH", "Search within your profile’s delivery city.")
-        question = apply_text_constraints(state, text)
+        if re.fullmatch(r"(?:show(?: me)? |what(?: is|'s) )?(?:my |the )?quota\??", normalized):
+            self.clarify("Do you mean your food budget or Genie’s AI usage allowance?")
+            return
+        if re.fullmatch(
+            r"(?:show(?: me)? |what(?: is|'s) )(?:my |the )?(?:default |food )?budget\??",
+            normalized,
+        ):
+            default = self.cart["default_budget_paise"] / PAISE_PER_RUPEE
+            self.say(f"Your default food budget is ₹{default:,.2f} per order.")
+            return
+        uses_budget = bool(FOOD_BUDGET.search(normalized))
+        question = apply_text_constraints(
+            state, FOOD_BUDGET.sub("", normalized) if uses_budget else text
+        )
         if question:
             self.clarify(question)
+            return
+        if uses_budget:
+            default = self.cart["default_budget_paise"] // PAISE_PER_RUPEE
+            previous = state.constraints.max_total
+            state.constraints.max_total = default if previous is None else min(previous, default)
+            state.recommendations = []
+        if SIMILAR_ORDER.fullmatch(normalized):
+            await self.order_history_turn(bridge, normalized)
+            return
+        if re.fullmatch(r"(?:can you )?find (?:me )?a cheaper alternative\??", normalized):
+            await self.cheaper_choices(bridge)
             return
         intent = intent_for(text)
         if intent.clarification:
@@ -868,6 +1034,17 @@ class Runner:
         for name in ("track_order", "cancel_order"):
             if intent.tools == {name}:
                 identity = mentioned_order(text, state.last_order_id)
+                if identity is None and name == "track_order":
+                    owned = (await self.tool(bridge, "list_orders", {"limit": 4}))["items"]
+                    options = [
+                        order
+                        for order in owned
+                        if order["status"] not in {"DELIVERED", "CANCELLED"}
+                    ]
+                    if not options and len(owned) == 1:
+                        options = owned
+                    if len(options) == 1:
+                        identity = UUID(options[0]["order_id"])
                 if identity is None:
                     self.clarify("Which order ID should I use?")
                     return
@@ -889,8 +1066,21 @@ class Runner:
             await self.tool(bridge, "clear_cart", {"expected_version": self.cart["version"]})
             self.say("Your cart is empty.")
             return
-        normalized = normalize(text)
         items = self.cart["items"]
+        if ordinal := ORDINAL_ACTION.fullmatch(normalized):
+            await self.choose_ordinal(bridge, ordinal[1], ORDINALS[ordinal[2]])
+            return
+        if normalized in {"order this", "order it", "order that"}:
+            if items and (
+                not state.recommendations
+                or (len(items) == 1 and items[0]["dish"]["dish_id"] == state.selected_dish_id)
+            ):
+                await self.preview(bridge)
+            elif not items and len(state.recommendations) == 1:
+                await self.choose_ordinal(bridge, "order", 0)
+            else:
+                self.clarify("Which dish or cart should I prepare for checkout?")
+            return
         if (quantity := quantity_edit(normalized)) is not None:
             if len(items) != 1:
                 self.clarify(
@@ -923,6 +1113,9 @@ class Runner:
             Allergen(label) for label in self.cart["active_constraints"]["exclude_allergens"]
         )
         if request := catalogue_request(normalized, excludes):
+            await self.catalogue_turn(bridge, request)
+            return
+        if request := read_only_catalogue(normalized):
             await self.catalogue_turn(bridge, request)
             return
         reference = None

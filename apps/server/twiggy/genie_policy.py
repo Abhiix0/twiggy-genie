@@ -27,6 +27,7 @@ APPROVALS: dict[str, Action] = {
     "reject": "reject",
     "don't place it": "reject",
     "do not place it": "reject",
+    "actually, don't order it": "reject",
 }
 
 SYSTEM = (
@@ -80,6 +81,18 @@ SET_PORTIONS = re.compile(
 )
 MORE_PORTIONS = re.compile(r"(?:please )?(?:add )?another portion(?: please)?")
 SWAP_TARGET = re.compile(r"\b(?:swap|replace) (?:the |my )?(.+?) (?:for|with)\b")
+ORDINALS = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "sixth": 5}
+ORDINAL_ACTION = re.compile(
+    rf"(?:please )?(add|remove|order) (?:the )?({'|'.join(ORDINALS)})(?: one| dish| item)?"
+    r"(?: to (?:my |the )?cart| from (?:my |the )?cart)?"
+)
+ORDER_HISTORY = re.compile(r"(?:show|list|view)(?: me)? (?:my )?(?:recent |past )?orders")
+LAST_ORDER = re.compile(r"(?:what did i order last time|show(?: me)? my (?:last|latest) order)")
+SIMILAR_ORDER = re.compile(
+    r"(?:find(?: me)? something like my (?:previous|last) order|my usual dinner|"
+    r"reorder my (?:previous|last) order)"
+)
+FOOD_BUDGET = re.compile(r"(?:within|under) (?:my |the )?(?:current |default |food )?budget\b")
 CITY_REQUEST = re.compile(
     rf"\b(?:in|from|to|near|around)\s+({'|'.join(city.value for city in City)})\b", re.I
 )
@@ -260,6 +273,8 @@ class CatalogueRequest:
     cuisine: Cuisine | None = None
     light: bool = False
     alternative: bool = False
+    portions: int = 1
+    restaurants: bool = False
 
 
 def catalogue_request(text: str, excludes: set[Allergen]) -> CatalogueRequest | None:
@@ -301,6 +316,31 @@ def catalogue_request(text: str, excludes: set[Allergen]) -> CatalogueRequest | 
             match["dish"],
         ):
             return CatalogueRequest(query=match["dish"], quantity=portion_count(match["units"]))
+    return None
+
+
+def read_only_catalogue(text: str) -> CatalogueRequest | None:
+    """Recognize bounded discovery requests without sending them to the provider."""
+    meal = FOOD_BUDGET.sub("", CAP.sub("", ETA.sub("", text)))
+    meal = re.sub(r"\bthat arrives\b", "", meal)
+    meal = " ".join(meal.strip(" ?,.!").split())
+    for cuisine in Cuisine:
+        if re.fullmatch(
+            r"(?:show(?: me)?|find(?: me)?|list) "
+            rf"{re.escape(cuisine.value.casefold())} restaurants",
+            meal,
+        ):
+            return CatalogueRequest(cuisine=cuisine, restaurants=True)
+    if re.fullmatch(r"(?:something (?:spicy|mild)|something)", meal) and meal != text:
+        return CatalogueRequest()
+    if re.fullmatch(r"(?:find|suggest) (?:me )?(?:a )?jain (?:food|meal) (?:without|no) .+", meal):
+        return CatalogueRequest()
+    if match := re.fullmatch(
+        r"(?:find|suggest) (?:me )?(?:a )?(?:vegetarian|jain) "
+        rf"(?:dinner|lunch|meal) for ({QUANTITY})",
+        meal,
+    ):
+        return CatalogueRequest(portions=portion_count(match[1]))
     return None
 
 

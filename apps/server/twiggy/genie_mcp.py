@@ -20,7 +20,7 @@ from twiggy.commerce_mcp import (
 from twiggy.errors import DomainError
 from twiggy.genie_provider import Payload, tool_definition
 from twiggy.mcp_smoke import connect as connect  # Shared official HTTP transport and URL guard.
-from twiggy.order_schemas import OrderView, Preview, PreviewInput
+from twiggy.order_schemas import OrderFilters, OrderView, Preview, PreviewInput
 from twiggy.schemas import AddItem, CatalogueFilters, Input, Page, ReplaceItem
 
 INPUTS: dict[str, type[Input]] = {
@@ -33,17 +33,19 @@ INPUTS: dict[str, type[Input]] = {
     "replace_cart_item": ReplaceItem,
     "clear_cart": PreviewInput,
     "preview_order": PreviewInput,
+    "list_orders": OrderFilters,
     "track_order": OrderInput,
     "cancel_order": OrderInput,
     "place_order": McpPlacement,
 }
-READS = {"search_restaurants", "get_menu", "view_cart", "track_order"}
+READS = {"search_restaurants", "get_menu", "view_cart", "track_order", "list_orders"}
 EDITS = {"add_to_cart", "update_cart_item", "remove_from_cart", "replace_cart_item", "clear_cart"}
 CATALOGUE_TOOLS = {"search_restaurants", "get_menu"}
 RESULTS: dict[str, type[BaseModel]] = {
     "search_restaurants": Page[McpRestaurant],
     "get_menu": McpMenu,
     "preview_order": Preview,
+    "list_orders": Page[OrderView],
     "place_order": OrderView,
     "track_order": OrderView,
     "cancel_order": OrderView,

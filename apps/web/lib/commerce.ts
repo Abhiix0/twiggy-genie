@@ -62,7 +62,8 @@ export type Pending = { preview_id: string; expires_at: string; stage: "ordinary
 export type Conversation = { id: string; title: string; updated_at: string; pending: Pending | null; last_order_id: string | null; constraints: CartConstraints };
 export type Trace = { sequence: number; name: string; duration_ms: number; outcome: string };
 export type Turn = { id: string; user: string | null; assistant: string | null; status: string; tools: Trace[] };
-export type History = { conversation: Conversation; turns: Turn[] };
+export type History = { conversation: Conversation; turns: Turn[];
+  recommendations?: (Dish & { restaurant_name: string })[]; recommendation_portions?: number };
 
 const money = new Intl.NumberFormat("en-IN", {
   style: "currency", currency: "INR", minimumFractionDigits: 0, maximumFractionDigits: 2,
