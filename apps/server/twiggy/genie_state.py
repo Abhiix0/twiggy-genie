@@ -55,6 +55,7 @@ class ConversationState(BaseModel):
     budget_clarification: str | None = None
     budget_request: str | None = None
     quota_request: str | None = None
+    unresolved_condition: bool = False
     pending: Pending | None = None
     approval_outcome: str | None = None
     last_order_id: UUID | None = None

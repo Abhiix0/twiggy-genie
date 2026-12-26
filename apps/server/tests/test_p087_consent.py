@@ -13,7 +13,19 @@ from twiggy.mcp_smoke import mint
 @pytest.mark.parametrize(
     ("quantity", "budget", "questions", "approve"),
     [
-        (1, 1000, ("yes? ", "haan?!", "haan!?", "haan？", "Should I approve this order"), "Yes!"),
+        (
+            1,
+            1000,
+            (
+                "yes? ",
+                "haan?!",
+                "haan!?",
+                "haan？",
+                "Haan, order kar do?!",
+                "Should I approve this order",
+            ),
+            "Yes!",
+        ),
         (
             2,
             500,

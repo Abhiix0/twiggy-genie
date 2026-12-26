@@ -49,8 +49,10 @@ from twiggy.genie_policy import (
     mentioned_order,
     normalize,
     outside_delivery_city,
+    parse_limits,
     portion_count,
     quantity_edit,
+    read_allergen_exclusions,
     read_only_catalogue,
     text_approval,
 )
@@ -1106,6 +1108,7 @@ class Runner:
         self.hinglish = interpretation.hinglish
         text = interpretation.text
         self.cart = await self.tool(bridge, "view_cart", {})
+        had_recommendations = bool(state.recommendations)
         if state.recommendations and (
             state.recommendation_cart_version != self.cart["version"]
             or state.recommendation_profile_version != self.turn.profile_version
@@ -1113,26 +1116,11 @@ class Runner:
             state.clear_selection()
             await self.checkpoint()
         pending = state.pending
-        if pending and pending.display.stage in {"placing", "uncertain"}:
-            await self.recover_order(bridge, pending)
-            return
-        if state.cart_uncertain:
-            state.cart_uncertain = False
-            await self.checkpoint()
-            self.emit("cart_updated", self.cart)
-            self.say(
-                "I refreshed the cart after the connection issue. Review it before the next edit."
-            )
-            return
-        if state.order_uncertain is not None:
-            order = await self.tool(bridge, "track_order", {"order_id": str(state.order_uncertain)})
-            state.order_uncertain = None
-            await self.checkpoint()
-            self.emit("order_status", private_order_projection(order))
-            self.say(
-                f"I checked the earlier request. The current order status is {order['status']}."
-            )
-            return
+        recovering_placement = pending and pending.display.stage in {"placing", "uncertain"}
+        recovering = (
+            recovering_placement or state.cart_uncertain or state.order_uncertain is not None
+        )
+        consent_question = None
         if approval is None and question_form:
             candidate = text.rstrip(" .!！。" + QUESTION_MARKS)
             approval_question = text_approval(candidate) or re.search(
@@ -1144,11 +1132,13 @@ class Runner:
                 r"\b(?:cancel\b.*\border|order\b.*\bcancel)\b", text, re.I
             )
             if approval_question:
-                self.clarify("Use the displayed checkout action when you are ready to approve.")
-                return
-            if cancellation_question and not self.voice:
-                self.clarify("Would you like to cancel? Open that order and choose Cancel order.")
-                return
+                consent_question = (
+                    "Use the displayed checkout action when you are ready to approve."
+                )
+            elif cancellation_question and not self.voice:
+                consent_question = (
+                    "Would you like to cancel? Open that order and choose Cancel order."
+                )
         action = (
             None
             if question_form or interpretation.clarify or interpretation.browse
@@ -1156,7 +1146,7 @@ class Runner:
         )
         if approval:
             action = approval.action
-        if action:
+        if action and not recovering:
             if pending is None:
                 if action == "reject":
                     self.say("Okay. No order was submitted for this request.")
@@ -1169,55 +1159,64 @@ class Runner:
                     "For a spoken request, use the visible approval button to place the order."
                 )
                 return
+            if action != "reject":
+                if state.unresolved_condition:
+                    self.clarify("What restriction should apply before checkout?")
+                    return
+                check_quote(pending.display.quote.model_dump(mode="json"), state.constraints)
             await self.process_approval(bridge, pending, action, approval)
             return
         normalized = normalize(text)
-        if normalized in {"show my cart", "view my cart", "what's in my cart"}:
+        if not recovering and normalized in {"show my cart", "view my cart", "what's in my cart"}:
             self.emit("cart_updated", self.cart)
             self.say("Here is the current cart.")
             return
-        if ORDER_HISTORY.fullmatch(normalized) or LAST_ORDER.fullmatch(normalized):
+        if not recovering and (
+            ORDER_HISTORY.fullmatch(normalized) or LAST_ORDER.fullmatch(normalized)
+        ):
             await self.order_history_turn(bridge, normalized)
             return
-        if pending is not None:
-            self.invalidate("invalidated")
-        address_request = (
-            r"\b(?:delivery address|change (?:my |the )?address|set (?:my |the )?address)\b"
-        )
-        if re.search(address_request, text, re.I):
-            self.say("Update your delivery address through your profile.")
-            return
+        address_request = r"\b(?:delivery address|(?:change|set|update) (?:my |the )?address)\b"
+        ai_quota = False
+        resumed_quota = False
         if state.quota_request is not None:
             original, state.quota_request = state.quota_request, None
             if normalized in {"food", "budget", "food budget", "my food budget"}:
                 text = FOOD_QUOTA.sub("within my food budget", original)
                 normalized = normalize(text)
+                resumed_quota = True
             elif normalized in {"ai", "ai quota", "ai usage", "ai usage allowance"}:
-                self.say(
-                    "Genie has a shared model usage limit. Menu and cart tools remain available."
-                )
-                return
-        if FOOD_QUOTA.search(normalized) or re.fullmatch(
+                ai_quota = True
+        address = re.search(address_request, normalized)
+        needs_quota = FOOD_QUOTA.search(normalized) or re.fullmatch(
             r"(?:show(?: me)? |what(?: is|'s) )?(?:my |the )?quota\??", normalized
-        ):
-            state.quota_request = (
-                redact(normalized) if FOOD_QUOTA.search(normalized) else "show my budget"
-            )
-            self.clarify("Do you mean your food budget or your AI usage allowance?")
-            await self.checkpoint()
-            return
-        if re.fullmatch(
+        )
+        asks_budget = re.fullmatch(
             r"(?:show(?: me)? |what(?: is|'s) )(?:my |the )?(?:default |food )?budget\??",
             normalized,
-        ):
-            default = self.cart["default_budget_paise"] / PAISE_PER_RUPEE
-            self.say(f"Your default food budget is ₹{default:,.2f} per order.")
-            return
-        uses_budget = bool(FOOD_BUDGET.search(normalized))
-        prior_constraints = state.constraints.model_copy(deep=True)
-        question = apply_text_constraints(
-            state, FOOD_BUDGET.sub("", normalized) if uses_budget else text
         )
+        policy_text = normalized[: address.start()] if address else normalized
+        policy_text = FOOD_QUOTA.sub("", policy_text)
+        uses_budget = bool(FOOD_BUDGET.search(policy_text))
+        policy_text = FOOD_BUDGET.sub("", policy_text)
+        prior_constraints = state.constraints.model_copy(deep=True)
+        if consent_question:
+            policy_text = re.sub(r"\bbudget\b(?!\s+(?:is |of |to )?\d)", "", policy_text)
+        question = None if asks_budget else apply_text_constraints(state, policy_text.strip())
+        condition = re.match(
+            r"^(?:yes|haan|han|approve|confirm)\b.*?\b(?:agar|only if|if|unless)\b\s*(.*)",
+            normalized,
+        )
+        if condition:
+            limits = parse_limits(condition[1])
+            exclusions, clarification = read_allergen_exclusions(condition[1], None)
+            state.unresolved_condition = not (
+                limits.total is not None
+                or limits.unit is not None
+                or limits.minutes is not None
+                or exclusions
+                or clarification
+            )
         if interpretation.unverified_ingredient is not None:
             state.unverified_ingredient = interpretation.unverified_ingredient
         elif (
@@ -1240,10 +1239,61 @@ class Runner:
             previous = state.constraints.max_total
             state.constraints.max_total = default if previous is None else min(previous, default)
             state.clear_selection()
-        if question or interpretation.clarify or prior_constraints != state.constraints:
+        changed = prior_constraints != state.constraints
+        if (
+            pending is not None
+            and not recovering_placement
+            and (not consent_question or changed or question)
+        ):
+            self.invalidate("invalidated")
+        if question or condition or interpretation.clarify or changed or address or needs_quota:
             state.clear_selection()
-            tightened = prior_constraints != state.constraints or question is not None
-            await self.write(self.store.checkpoint, self.turn, pending if tightened else None)
+            revoke = bool(question or state.unresolved_condition)
+            if pending and changed:
+                try:
+                    check_quote(pending.display.quote.model_dump(mode="json"), state.constraints)
+                except DomainError:
+                    revoke = True
+            await self.write(
+                self.store.checkpoint,
+                self.turn,
+                pending if revoke and not recovering_placement else None,
+            )
+        if (
+            had_recommendations
+            and not state.recommendations
+            and (
+                recovering
+                or question
+                or address
+                or needs_quota
+                or consent_question
+                or condition
+                or state.unresolved_condition
+                or interpretation.clarify
+            )
+        ):
+            self.emit("recommendations", {"items": [], "portions": 1, "alternatives": False})
+        if recovering_placement and pending is not None:
+            await self.recover_order(bridge, pending)
+            return
+        if state.cart_uncertain:
+            state.cart_uncertain = False
+            await self.checkpoint()
+            self.emit("cart_updated", self.cart)
+            self.say(
+                "I refreshed the cart after the connection issue. Review it before the next edit."
+            )
+            return
+        if state.order_uncertain is not None:
+            order = await self.tool(bridge, "track_order", {"order_id": str(state.order_uncertain)})
+            state.order_uncertain = None
+            await self.checkpoint()
+            self.emit("order_status", private_order_projection(order))
+            self.say(
+                f"I checked the earlier request. The current order status is {order['status']}."
+            )
+            return
         if outside_delivery_city(text, self.turn.delivery_city):
             raise DomainError(409, "CITY_MISMATCH", "Search within your profile’s delivery city.")
         if question:
@@ -1255,6 +1305,43 @@ class Runner:
                 state.budget_request = redact(text)
             await self.checkpoint()
             self.clarify(question)
+            return
+        if consent_question:
+            self.clarify(consent_question)
+            return
+        if address:
+            self.say("Update your delivery address through your profile.")
+            return
+        if ai_quota:
+            self.say("Genie has a shared model usage limit. Menu and cart tools remain available.")
+            return
+        if needs_quota:
+            state.quota_request = (
+                redact(normalized) if FOOD_QUOTA.search(normalized) else "show my budget"
+            )
+            self.clarify("Do you mean your food budget or your AI usage allowance?")
+            await self.checkpoint()
+            return
+        if asks_budget:
+            default = self.cart["default_budget_paise"] / PAISE_PER_RUPEE
+            self.say(f"Your default food budget is ₹{default:,.2f} per order.")
+            return
+        if resumed_quota:
+            request = read_only_catalogue(normalized)
+            query = re.search(r"\b(?:show|find|list)\b.*", normalized)
+            if request is None and query:
+                request = read_only_catalogue(query[0])
+            if request is not None:
+                await self.catalogue_turn(bridge, request)
+            else:
+                self.clarify("Which meal should I look for within your food budget?")
+            return
+        if condition or state.unresolved_condition:
+            self.clarify(
+                "What restriction should apply before checkout?"
+                if state.unresolved_condition
+                else "Review the updated restrictions and request a fresh checkout preview."
+            )
             return
         if resume_request := state.allergen_request or state.budget_request:
             state.allergen_request = state.budget_request = None

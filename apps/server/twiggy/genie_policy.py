@@ -557,6 +557,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.budget_clarification = None
         state.budget_request = None
         state.quota_request = None
+        state.unresolved_condition = False
         state.clear_selection()
         state.cuisine, state.min_spice, state.max_spice = None, None, None
         return "Which meal would you like to look for?"

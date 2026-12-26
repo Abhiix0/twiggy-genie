@@ -169,12 +169,12 @@ def interpret(raw: str) -> LanguageTurn:
         text = re.sub(rf"(?<![\w\u0900-\u097f]){source}(?![\w\u0900-\u097f])", target, text)
     if not HINDI.search(text):
         return LanguageTurn(raw)
-    command = text.rstrip(".!").replace(",", " ")
+    command = text.rstrip(".!?").replace(",", " ")
     command = " ".join(command.split())
     if re.fullmatch(r"(?:haan|han) order kar do", command):
-        return LanguageTurn("Yes, place the order", True)
+        return LanguageTurn("Yes, place the order" + ("?" if is_question(raw) else ""), True)
     if re.fullmatch(r"(?:haan|han)", command):
-        return LanguageTurn("haan", True)
+        return LanguageTurn("haan" + ("?" if is_question(raw) else ""), True)
     if re.fullmatch(
         rf"(?:(?:abhi )?(?:order )?mat (?:karo|karna)|(?:order )?{NO} (?:karna|chahiye))", command
     ):
@@ -247,8 +247,7 @@ def interpret(raw: str) -> LanguageTurn:
             normalized = text[: negative.start()] + text[negative.end() :]
             return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=negative[1])
     if uncertain_action or re.search(rf"\b(?:{NO}|mat)\b", text):
-        applicable = re.split(r"\b(?:agar|unless|only if|if)\b", text, maxsplit=1)[0]
-        return LanguageTurn(applicable, True, clarify=True)
+        return LanguageTurn(text, True, clarify=True)
 
     if match := re.fullmatch(rf"({NUMBER}) plates? (.+?) order kar do", " ".join(text.split())):
         return LanguageTurn(f"Order {match[2]} for {number(match[1])}", True)
