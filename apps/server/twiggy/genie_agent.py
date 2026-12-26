@@ -1070,17 +1070,24 @@ class Runner:
             return
         for name in ("track_order", "cancel_order"):
             if intent.tools == {name}:
-                identity = mentioned_order(text, state.last_order_id)
-                if identity is None and name == "track_order":
-                    owned = (await self.tool(bridge, "list_orders", {"limit": 4}))["items"]
+                try:
+                    identity = mentioned_order(
+                        text, state.last_order_id if name == "track_order" else None
+                    )
+                except DomainError as error:
+                    self.clarify(error.message)
+                    return
+                if identity is None:
+                    page = await self.tool(bridge, "list_orders", {"limit": 50})
+                    owned = page["items"]
                     options = [
                         order
                         for order in owned
                         if order["status"] not in {"DELIVERED", "CANCELLED"}
                     ]
-                    if not options and len(owned) == 1:
+                    if name == "track_order" and not options and len(owned) == 1:
                         options = owned
-                    if len(options) == 1:
+                    if len(options) == 1 and not page["has_more"]:
                         identity = UUID(options[0]["order_id"])
                 if identity is None:
                     self.clarify("Which order ID should I use?")

@@ -104,6 +104,9 @@ SIMILAR_ORDER = re.compile(
     r"reorder my (?:previous|last) order)\??"
 )
 FOOD_BUDGET = re.compile(r"(?:within|under) (?:my |the )?(?:current |default |food )?budget\b")
+CANCEL_ORDER = re.compile(r"(?:please )?cancel (?:my |the |this )?order(?:\s+(.+))?\??")
+TRACK_ORDER = re.compile(r"(?:please )?(?:track|where is) (?:my |the |this )?order(?:\s+(.+))?\??")
+CANONICAL_ORDER_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 CITY_REQUEST = re.compile(
     rf"\b(?:in|from|to|near|around)\s+({'|'.join(city.value for city in City)})\b", re.I
 )
@@ -382,10 +385,7 @@ def intent_for(text: str) -> Intent:
         return Intent(set(), False, "What kind of meal or cuisine would you like?")
     if NEGATION.search(normalized):
         return Intent({"search_restaurants", "get_menu"}, False, None)
-    if re.fullmatch(
-        r"(?:please )?cancel (?:my |the |this )?order(?: [0-9a-f-]{36})?",
-        normalized,
-    ):
+    if CANCEL_ORDER.fullmatch(normalized):
         return Intent({"cancel_order"}, False, None)
     if re.search(r"\b(?:track|where is|order status)\b", normalized):
         return Intent({"track_order"}, False, None)
@@ -544,5 +544,17 @@ def check_quote(quote: Payload, constraints: CartConstraints) -> None:
 
 
 def mentioned_order(text: str, latest: UUID | None) -> UUID | None:
-    match = re.search(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", text, re.I)
-    return UUID(match[0]) if match else latest
+    normalized = normalize(text).removesuffix("?")
+    if match := CANCEL_ORDER.fullmatch(normalized) or TRACK_ORDER.fullmatch(normalized):
+        reference = match[1]
+        if reference and reference != "please":
+            reference = reference.removeprefix("id ").removeprefix("#").removesuffix(" please")
+            if not CANONICAL_ORDER_ID.fullmatch(reference):
+                raise DomainError(422, "INVALID_ORDER_REFERENCE", "Which order ID should I use?")
+            return UUID(reference)
+    identifiers = CANONICAL_ORDER_ID.findall(normalized)
+    if len(identifiers) == 1:
+        return UUID(identifiers[0])
+    if identifiers:
+        raise DomainError(422, "INVALID_ORDER_REFERENCE", "Which order ID should I use?")
+    return latest
