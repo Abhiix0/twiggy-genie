@@ -218,12 +218,19 @@ def test_timeout_cancel_and_missing_usage_keep_conservative_accounting(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("status", "code"), [(400, "PROVIDER_UNAVAILABLE"), (429, "PROVIDER_UPSTREAM_RATE_LIMITED")]
+)
 def test_definitive_provider_rejection_releases_concurrency_only(
-    db: Engine, quota_clock: datetime
+    db: Engine, quota_clock: datetime, status: int, code: str
 ) -> None:
     responses = iter(
         [
-            Response(400, json={"error": {"message": "Synthetic provider rejection"}}),
+            Response(
+                status,
+                headers={"retry-after": "19"},
+                json={"error": {"message": "Synthetic provider rejection"}},
+            ),
             Response(
                 200,
                 json={
@@ -244,8 +251,11 @@ def test_definitive_provider_rejection_releases_concurrency_only(
                 GroqProvider(http, SecretStr("fixture-only"), settings),
                 ProviderQuota(db, settings),
             )
-            with pytest.raises(DomainError, match="HTTP 400"):
+            with pytest.raises(DomainError) as denied:
                 await provider.complete([], [])
+            assert denied.value.code == code
+            if status == 429:
+                assert denied.value.retry_after == 19
             assert (await provider.complete([], [])).message.content == "Fixture"
         with Session(db) as session:
             row = session.get(QuotaWindow, ("provider-day", int(quota_clock.timestamp())))
@@ -253,6 +263,23 @@ def test_definitive_provider_rejection_releases_concurrency_only(
             assert not session.scalars(select(ProviderLease.id)).all()
 
     asyncio.run(run())
+
+
+def test_oversized_provider_request_does_not_reserve_or_call(
+    db: Engine, quota_clock: datetime
+) -> None:
+    async def verify() -> None:
+        settings = Settings(app_env="test", genie_provider_tokens_per_minute=7000)
+        inner = Scripted([])
+        provider = LimitedProvider(inner, ProviderQuota(db, settings))
+        with pytest.raises(DomainError) as denied:
+            await provider.complete([{"role": "user", "content": "a" * 6000}], [])
+        assert denied.value.code == "PROVIDER_REQUEST_TOO_LARGE"
+        assert not inner.requests
+        with Session(db) as session:
+            assert session.get(QuotaWindow, ("provider-day", int(quota_clock.timestamp()))) is None
+
+    asyncio.run(verify())
 
 
 def test_token_and_estimated_spending_ceilings_apply_independently(

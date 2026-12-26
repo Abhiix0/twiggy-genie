@@ -367,17 +367,34 @@ def test_preview_supersession_expiry_and_forgery(
     reject(db, user_id, lambda: confirm(client, token, newest), "CONFIRMATION_EXPIRED")
 
 
-@pytest.mark.parametrize("above_threshold", [False, True])
+@pytest.mark.parametrize(
+    ("total", "first", "second"),
+    [
+        (1999, ("D0151", 12), ("D0154", 1)),
+        (2000, ("D0151", 11), ("D0157", 2)),
+        (2001, ("D0001", 5), ("D0004", 1)),
+    ],
+)
 def test_default_budget_and_high_value_boundaries(
-    db: Engine, client: TestClient, above_threshold: bool
+    db: Engine, client: TestClient, total: int, first: tuple[str, int], second: tuple[str, int]
 ) -> None:
-    chosen = dish(db, where=lambda item, _: item.price_paise == 10_000)
+    above_threshold = total > 2000
     token = evaluator(client, budget=1999 if above_threshold else 2000)
     user_id, _ = owner_token(db, token)
-    add(client, token, chosen.id, quantity=21 if above_threshold else 20)
+    add(client, token, first[0], quantity=first[1])
+    second_line = {"dish_id": second[0], "quantity": second[1]}
+    reject(
+        db,
+        user_id,
+        lambda: client.post(
+            "/api/cart/items", headers=headers(token), json={**second_line, "max_total": total - 1}
+        ),
+        "REQUEST_BUDGET_EXCEEDED",
+    )
+    add(client, token, second[0], quantity=second[1], max_total=total)
     snapshot = preview(client, token)
     confirmation_id = snapshot["confirmation_id"]
-    assert snapshot["total_paise"] == (210_000 if above_threshold else 200_000)
+    assert snapshot["total_paise"] == total * 100
     assert snapshot["requires_high_value_confirmation"] is above_threshold
     assert snapshot["requires_budget_override"] is above_threshold
     if above_threshold:
@@ -396,8 +413,9 @@ def test_default_budget_and_high_value_boundaries(
             ),
             "HIGH_VALUE_APPROVAL_REQUIRED",
         )
-        first = confirm(client, token, confirmation_id, approve_budget_override=True)
-        assert first.status_code == 200 and first.json()["code"] == "HIGH_VALUE_APPROVAL_REQUIRED"
+        budget_ack = confirm(client, token, confirmation_id, approve_budget_override=True)
+        assert budget_ack.status_code == 200
+        assert budget_ack.json()["code"] == "HIGH_VALUE_APPROVAL_REQUIRED"
         reject(
             db,
             user_id,
@@ -405,8 +423,8 @@ def test_default_budget_and_high_value_boundaries(
             "HIGH_VALUE_APPROVAL_REQUIRED",
         )
         assert confirm(client, token, confirmation_id).json()["state"] == "high_value_required"
-        second = confirm(client, token, confirmation_id, approve_high_value=True)
-        assert second.status_code == 200 and second.json()["state"] == "approved"
+        value_ack = confirm(client, token, confirmation_id, approve_high_value=True)
+        assert value_ack.status_code == 200 and value_ack.json()["state"] == "approved"
     else:
         assert confirm(client, token, confirmation_id).json()["state"] == "approved"
     result = place(client, token, confirmation_id)
