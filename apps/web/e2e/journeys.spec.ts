@@ -133,7 +133,7 @@ test("valid signup survives a 50-second readiness delay without resubmitting cre
   await page.goto("/signup");
   await page.getByLabel("Email address").fill(`cold-${crypto.randomUUID()}@example.invalid`);
   await page.getByLabel("Password").fill(crypto.randomUUID());
-  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("button", { name: "Create account" }).dblclick();
   await expect(page.getByText("Waking up the kitchen…", { exact: true })).toBeVisible();
   await screenshot(page, "p083-kitchen-waking");
   await expect(page.getByRole("heading", { name: "Set up your food plan" })).toBeVisible({ timeout: 65_000 });

@@ -121,7 +121,7 @@ def test_disabled_provider_grounded_discovery_ordinals_and_owned_history(
 ) -> None:
     async def workflow() -> None:
         async with server(database_url, None) as http:
-            token = await mint(http, budget=900)
+            token = await mint(http, city="Hyderabad", budget=900)
             identity = await new_conversation(http, token)
             biryani = await stream(
                 http, token, identity, "Show me biryani restaurants within my current budget."

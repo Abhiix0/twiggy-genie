@@ -23,7 +23,7 @@ const stageLabel = { ordinary: "Approve this quote", budget: "Approve budget ove
 const stageAction = { ordinary: "approve", budget: "approve_budget", high_value: "approve_high_value" } as const;
 const basePath = "genie/conversations";
 type Rec = Dish & { restaurant_name: string };
-type Draft = { user: string | null; text: string; tools: Trace[] };
+type Draft = { user: string | null; text: string; tools: Trace[]; turnId?: string };
 
 function ToolTrace({ traces }: { traces: Trace[] }) {
   if (!traces.length) return null;
@@ -215,6 +215,8 @@ function Workspace() {
         method: "POST", body: { request_id: crypto.randomUUID(), ...(approve ?? { text }) }, signal: active.signal,
       });
       activeTurn.current = response.headers.get("x-turn-id");
+      const turnId = activeTurn.current;
+      if (turnId) setOverlay((value) => value ? { ...value, turnId } : value);
       await readGenieStream(response, room, (event) => {
         if (controller.current !== active || selection.current !== room) return;
         switch (event.type) {
@@ -271,7 +273,8 @@ function Workspace() {
     const text = input.trim();
     if (text && !busy) void start(text);
   };
-  const turns = history?.conversation.id === selected ? history.turns : [];
+  const turns = history?.conversation.id === selected
+    ? history.turns.filter((turn) => turn.id !== overlay?.turnId) : [];
   const cards = liveCards ?? history?.recommendations ?? [];
   const portions = history?.recommendation_portions ?? 1;
   return <div className="genie-layout" ref={layout}>

@@ -14,7 +14,9 @@ from twiggy.values import PAISE_PER_RUPEE, Allergen, City, Cuisine, Diet
 APPROVALS: dict[str, Action] = {
     "yes": "approve",
     "yes place it": "approve",
+    "yes, place it": "approve",
     "yes place the order": "approve",
+    "yes, place the order": "approve",
     "place it": "approve",
     "confirm": "approve",
     "approve": "approve",

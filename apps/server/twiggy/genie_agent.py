@@ -522,6 +522,8 @@ class Runner:
             self.say("These dishes match your filters. Check the listed allergens and ETA.")
         else:
             subject = "restaurants" if request.restaurants else "dishes"
+            if request.cuisine == "Desserts" and not request.restaurants:
+                subject = "desserts"
             self.say(
                 f"I found no matching {subject} in your delivery city within your constraints."
             )
