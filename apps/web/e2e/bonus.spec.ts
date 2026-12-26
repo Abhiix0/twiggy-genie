@@ -152,3 +152,68 @@ test("voice cannot approve checkout and the owned inline tracking card restores 
   await expect(tracking.getByRole("status")).toContainText("Cancelled");
   expect(await orders()).toBe(1);
 });
+
+test("Hyderabad demo doubles an affordable visible choice and needs a visible cancel approval", async ({ page }) => {
+  await installSpeech(page);
+  await onboard(page, {
+    city: "Hyderabad", budget: 900,
+    beforeSave: async () => { await page.getByRole("checkbox", { name: "Peanuts" }).uncheck(); },
+  });
+  await page.goto("/genie");
+  await page.getByRole("button", { name: "Start microphone" }).click();
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(page.getByRole("button", { name: "Start microphone" })).toBeEnabled();
+  await page.evaluate(() => {
+    window.speechFixture.result("Stale transcript from the previous chat", true);
+    window.speechFixture.end();
+  });
+  await expect(page.getByRole("textbox", { name: "Message Genie" })).toHaveValue("");
+  await send(page, "Bhai ₹900 ke andar veg dikhao");
+  const cards = page.locator("li[data-dish-id]");
+  await expect(cards.first()).toBeVisible();
+  const choices = await cards.evaluateAll((items) => items.map((item) => ({
+    id: item.getAttribute("data-dish-id"),
+    price: Number(item.querySelector(".card-action strong")?.textContent?.replace(/[^0-9.]/g, "")),
+  })));
+  const index = choices.findIndex(({ price }) => price > 300 && price <= 450);
+  expect(index).toBeGreaterThanOrEqual(0);
+  const ordinal = ["first", "second", "third", "fourth", "fifth", "sixth"][index];
+  const selected = choices[index];
+  const cart = async () => (await page.request.get("/api/commerce/cart")).json();
+  const orders = async () => (await page.request.get("/api/commerce/orders")).json();
+  await send(page, "Add the " + ordinal + " one");
+  await expect.poll(async () => (await cart()).items[0]?.dish.dish_id).toBe(selected.id);
+  await send(page, "Pehle wale ki quantity do kar do");
+  await expect.poll(async () => (await cart()).items[0]?.quantity).toBe(2);
+  const doubled = await cart();
+  expect(doubled.total_paise).toBe(2 * selected.price * 100);
+  await send(page, "Pehle wale ki quantity teen kar do");
+  await expect(page.getByRole("alert").filter({ hasText: /budget/i })).toBeVisible();
+  const rejected = await cart();
+  expect(rejected.version).toBe(doubled.version);
+  expect(rejected.items).toEqual(doubled.items);
+  expect((await orders()).total_count).toBe(0);
+
+  await send(page, "Checkout");
+  const quote = page.getByRole("region", { name: "Genie checkout approval" });
+  await quote.getByRole("button", { name: "Approve this quote" }).click();
+  const tracking = page.getByRole("region", { name: "Live order tracking" });
+  await expect(tracking.getByRole("link", { name: "Track order" })).toBeVisible();
+  expect((await orders()).total_count).toBe(1);
+  await page.getByRole("button", { name: "Start microphone" }).click();
+  await page.evaluate(() => {
+    window.speechFixture.result("Order cancel kar do", true);
+    window.speechFixture.end();
+  });
+  await expect(page.getByRole("textbox", { name: "Message Genie" })).toHaveValue("Order cancel kar do");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText(/use Cancel order/i)).toBeVisible();
+  expect((await orders()).items[0].status).not.toBe("CANCELLED");
+  await tracking.getByRole("button", { name: "Cancel order" }).click();
+  await tracking.getByRole("button", { name: "Keep order" }).click();
+  expect((await orders()).items[0].status).not.toBe("CANCELLED");
+  await tracking.getByRole("button", { name: "Cancel order" }).click();
+  await tracking.getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(tracking.getByRole("status")).toContainText("Cancelled");
+  expect((await orders()).items[0].status).toBe("CANCELLED");
+});

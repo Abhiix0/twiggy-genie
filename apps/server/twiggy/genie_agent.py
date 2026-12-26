@@ -1562,6 +1562,11 @@ class Runner:
             self.queue.put_nowait(None)
 
     def fail(self, code: str, message: str, retry_after: int | None = None) -> None:
+        if message == "Commerce could not apply that request." and code in {
+            "REQUEST_BUDGET_EXCEEDED",
+            "UNIT_PRICE_EXCEEDED",
+        }:
+            message = COMMERCE_FEEDBACK[code]
         if self.hinglish:
             message = local_reply(message)
         self.metrics.safety.append(code)
