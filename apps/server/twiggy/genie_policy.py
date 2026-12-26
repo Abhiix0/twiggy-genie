@@ -88,11 +88,11 @@ ORDINAL_ACTION = re.compile(
     rf"(?:please )?(add|remove|order) (?:the )?({'|'.join(ORDINALS)})(?: one| dish| item)?"
     r"(?: to (?:my |the )?cart| from (?:my |the )?cart)?"
 )
-ORDER_HISTORY = re.compile(r"(?:show|list|view)(?: me)? (?:my )?(?:recent |past )?orders")
-LAST_ORDER = re.compile(r"(?:what did i order last time|show(?: me)? my (?:last|latest) order)")
+ORDER_HISTORY = re.compile(r"(?:show|list|view)(?: me)? (?:my )?(?:recent |past )?orders\??")
+LAST_ORDER = re.compile(r"(?:what did i order last time|show(?: me)? my (?:last|latest) order)\??")
 SIMILAR_ORDER = re.compile(
     r"(?:find(?: me)? something like my (?:previous|last) order|my usual dinner|"
-    r"reorder my (?:previous|last) order)"
+    r"reorder my (?:previous|last) order)\??"
 )
 FOOD_BUDGET = re.compile(r"(?:within|under) (?:my |the )?(?:current |default |food )?budget\b")
 CITY_REQUEST = re.compile(
