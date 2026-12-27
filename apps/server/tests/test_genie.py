@@ -66,6 +66,7 @@ class Scripted:
 async def server(
     database_url: SecretStr, provider: Provider | None, **overrides: Any
 ) -> AsyncIterator[httpx2.AsyncClient]:
+    overrides.setdefault("genie_ip_requests_per_minute", 5000)
     settings = Settings(app_env="test", database_url=database_url, sim_speed_factor=1, **overrides)
     async with live_server(create_app(settings, genie_provider=provider)) as origin:
         settings.genie_mcp_url = f"{origin}/mcp"
