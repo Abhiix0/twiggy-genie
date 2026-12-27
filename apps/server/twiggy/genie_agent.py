@@ -26,6 +26,7 @@ from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validat
 from twiggy.genie_policy import (
     ALLERGY_DECLARATION,
     COMMERCE_FEEDBACK,
+    CONDITIONAL_MILD,
     FOOD_BUDGET,
     FOOD_QUOTA,
     LAST_ORDER,
@@ -33,6 +34,7 @@ from twiggy.genie_policy import (
     NAMED_ORDER,
     ORDER_HISTORY,
     ORDINAL_ACTION,
+    ORDINAL_PORTIONS,
     ORDINALS,
     SIMILAR_ORDER,
     SWAP_TARGET,
@@ -57,6 +59,7 @@ from twiggy.genie_policy import (
     read_allergen_exclusions,
     read_only_catalogue,
     text_approval,
+    unknown_condition,
 )
 from twiggy.genie_provider import Payload, Provider, ProviderReply
 from twiggy.genie_state import (
@@ -367,7 +370,16 @@ class Runner:
         pending.presented = True
         await self.checkpoint()
 
+    def check_checkout_spice(self) -> None:
+        if self.turn.state.mild_checkout and any(
+            line["dish"]["spice_level"] > 2 for line in self.cart["items"]
+        ):
+            raise DomainError(
+                409, "SPICE_LIMIT_EXCEEDED", "Choose dishes listed at 2/5 spice or lower."
+            )
+
     async def preview(self, bridge: McpBridge) -> None:
+        self.check_checkout_spice()
         check_quote(
             {**self.cart, "items": [line["dish"] for line in self.cart["items"]]},
             self.turn.state.constraints,
@@ -505,6 +517,8 @@ class Runner:
         max_spice = None if replacement and replacement.more_spicy else state.max_spice
         minimum = max(min_spice or 0, args.get("min_spice_level", 0))
         maximum = min(max_spice if max_spice is not None else 5, args.get("max_spice_level", 5))
+        if state.mild_checkout:
+            maximum = min(maximum, 2)
         if replacement:
             old = replacement.line["dish"]
             if replacement.less_spicy:
@@ -782,7 +796,9 @@ class Runner:
                 "Choose a dish, or open Orders to review the original basket."
             )
 
-    async def choose_ordinal(self, bridge: McpBridge, verb: str, index: int) -> None:
+    async def choose_ordinal(
+        self, bridge: McpBridge, verb: str, index: int, *, quantity: int | None = None
+    ) -> None:
         state = self.turn.state
         if verb == "remove":
             lines = self.cart["items"]
@@ -802,14 +818,18 @@ class Runner:
         if index >= len(state.recommendations):
             self.clarify("Which recommendation do you mean? I can look up fresh options.")
             return
+        portions = state.recommendation_portions if quantity is None else quantity
+        if not 1 <= portions <= MAX_LINE_QUANTITY:
+            self.clarify(f"How many portions would you like, from 1 to {MAX_LINE_QUANTITY}?")
+            return
         choice = str(state.recommendations[index]["dish_id"])
         if verb == "order":
             if self.cart["items"]:
                 self.clarify("Should I preview your current cart or add that recommendation first?")
                 return
-            await self.prepare_order(bridge, choice, state.recommendation_portions)
+            await self.prepare_order(bridge, choice, portions)
         else:
-            await self.add_choice(bridge, choice, state.recommendation_portions)
+            await self.add_choice(bridge, choice, portions)
             self.say("I added the selected recommendation to your cart.")
 
     async def plan(
@@ -1165,6 +1185,7 @@ class Runner:
                 if state.unresolved_condition or state.unverified_ingredients:
                     self.clarify("What restriction should apply before checkout?")
                     return
+                self.check_checkout_spice()
                 check_quote(pending.display.quote.model_dump(mode="json"), state.constraints)
             await self.process_approval(bridge, pending, action, approval)
             return
@@ -1208,28 +1229,37 @@ class Runner:
             policy_text = re.sub(r"\bbudget\b(?!\s+(?:is |of |to )?\d)", "", policy_text)
         question = None if asks_budget else apply_text_constraints(state, policy_text.strip())
         condition = re.match(
-            r"^(?:yes|haan|han|approve|confirm)\b.*?\b(?:agar|only if|if|unless)\b\s*(.*)",
+            r"^(?:yes|haan|han|approve|confirm)\b.*?\b(agar|only if|if|unless)\b\s*(.*)",
             normalized,
         )
+        mild_condition = False
         if condition:
-            limits = parse_limits(MODEL_QUOTA.sub("", condition[1]))
-            exclusions, clarification = read_allergen_exclusions(condition[1], None)
+            terms = condition[2]
+            limits = parse_limits(MODEL_QUOTA.sub("", terms))
+            exclusions, clarification = read_allergen_exclusions(terms, None)
+            mild_condition = condition[1] != "unless" and bool(CONDITIONAL_MILD.search(terms))
+            if mild_condition:
+                state.mild_checkout = True
+                state.min_spice, state.max_spice = None, 2
             # A budget question already blocks edits until the user supplies a total.
             # Do not require an unrelated reset after the requested answer arrives.
             budget_prompt = state.budget_clarification is not None and bool(
                 re.fullmatch(
                     r"(?:(?:you can )?(?:meet|respect) |(?:it is |it's )?(?:within|under) )?"
                     r"(?:my |the )?(?:food )?budget",
-                    condition[1],
+                    terms,
                 )
             )
-            state.unresolved_condition = not (
-                budget_prompt
+            supported = (
+                mild_condition
                 or limits.total is not None
                 or limits.unit is not None
                 or limits.minutes is not None
                 or exclusions
                 or clarification
+            )
+            state.unresolved_condition = condition[1] == "unless" or (
+                not budget_prompt and (not supported or unknown_condition(terms))
             )
         state.unverified_ingredients = list(
             dict.fromkeys((*state.unverified_ingredients, *interpretation.unverified_ingredients))
@@ -1266,7 +1296,7 @@ class Runner:
             self.invalidate("invalidated")
         if question or condition or interpretation.clarify or changed or address or needs_quota:
             state.clear_selection()
-            revoke = bool(question or state.unresolved_condition)
+            revoke = bool(question or state.unresolved_condition or mild_condition)
             if pending and changed:
                 try:
                     check_quote(pending.display.quote.model_dump(mode="json"), state.constraints)
@@ -1355,6 +1385,12 @@ class Runner:
                 self.clarify("Which meal should I look for within your food budget?")
             return
         if condition or state.unresolved_condition:
+            if mild_condition and not state.unresolved_condition:
+                self.clarify(
+                    "Which dish should I replace if the cart contains anything above 2/5 spice? "
+                    "Request a fresh checkout preview after reviewing the cart."
+                )
+                return
             self.clarify(
                 "What restriction should apply before checkout?"
                 if state.unresolved_condition
@@ -1444,6 +1480,11 @@ class Runner:
             return
         if normalized == "actually, the other one":
             self.clarify("Which recommendation do you mean?")
+            return
+        if not question_form and (ordinal := ORDINAL_PORTIONS.fullmatch(normalized)):
+            await self.choose_ordinal(
+                bridge, "add", ORDINALS[ordinal[2]], quantity=portion_count(ordinal[1])
+            )
             return
         intent = intent_for(text)
         if intent.clarification:

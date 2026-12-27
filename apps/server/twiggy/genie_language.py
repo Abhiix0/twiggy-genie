@@ -17,7 +17,8 @@ class LanguageTurn:
 HINDI = re.compile(
     r"\b(?:bhai|mujhe|muje|chahiye|chaiye|dikhao|dikha do|dikhana|kar do|karo|karna|"
     r"nahi|nahin|nhi|nai|mat|haan|han|lekin|agar|wala|wali|wale|pichli|pichhli|"
-    r"khana|khaun|kuch|andar|zyada|sasta|sasti|jaldi|mera|meri|aur|dono|rupaye|bina|se allergy)\b"
+    r"khana|khaun|kuch|andar|zyada|sasta|sasti|jaldi|mera|meri|aur|dono|rupaye|bina|logon|"
+    r"se allergy)\b"
 )
 NO = r"(?:nahi|nahin|nhi|nai)"
 NUMBER = r"(?:[0-9]+|ek|do|teen|chaar|char|paanch|panch)"
@@ -199,6 +200,10 @@ def interpret(raw: str) -> LanguageTurn:
         return LanguageTurn(f"{verb} the {ORDINALS[match[1]]} one", True)
     if match := re.fullmatch(rf"({ORDINAL}) wale ki quantity ({NUMBER}) kar do", command):
         return LanguageTurn(f"Make the {ORDINALS[match[1]]} item {number(match[2])}", True)
+    if match := re.fullmatch(
+        rf"({ORDINAL}) wale ki ({NUMBER}) (?:plates?|portions?) add (?:kar do|karo)", command
+    ):
+        return LanguageTurn(f"Add {number(match[2])} of the {ORDINALS[match[1]]} one", True)
     if match := re.fullmatch(r"(.+?) ki jagah kuch (kam spicy|sast[ai]) dikha(?:o| do)", command):
         return LanguageTurn("", True, alternative=(match[1], match[2] != "kam spicy"))
 
@@ -220,6 +225,11 @@ def interpret(raw: str) -> LanguageTurn:
         text,
     )
     text = re.sub(r"\b([0-9][0-9,.]*)\s*(?:rupaye|rupees)\b", r"₹\1", text)
+    text = re.sub(
+        rf"\b({NUMBER}) (?:log|logon) ke liye\b",
+        lambda match: f"for {number(match[1])} people",
+        text,
+    )
 
     def exclude(match: re.Match[str]) -> str:
         values = re.split(r"\s*,\s*|\s+(?:aur|and|ya|or)\s+", match[1])
