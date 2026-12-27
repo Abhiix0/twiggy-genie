@@ -11,6 +11,7 @@ import httpx2
 import pytest
 from conftest import TEST_PROJECT, FixtureSigner
 from fastapi import FastAPI
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from live_http import live_server
 from mcp import Client, types
 from mcp.shared.exceptions import MCPError, RequestTimeoutError
@@ -96,6 +97,9 @@ def test_mandatory_evaluator_workflow(
                 block = result.content[0]
                 assert isinstance(block, types.TextContent)
                 assert json.loads(block.text) == result.structured_content
+                Draft202012Validator(listed["search_restaurants"].output_schema).validate(
+                    result.structured_content
+                )
                 matches = success(result)
                 option = matches["items"][0]
                 assert matches["limit"] == 1 and matches["has_more"] and option["is_open"]
@@ -139,7 +143,12 @@ def test_mandatory_evaluator_workflow(
                         success(await client.call_tool("cancel_order", order_arg))["status"]
                         == "CANCELLED"
                     )
-                    assert code(await client.call_tool("place_order", args)) == "CONFIRMATION_USED"
+                    replay = await client.call_tool("place_order", args)
+                    assert code(replay) == "CONFIRMATION_USED"
+                    validator = Draft202012Validator(listed["place_order"].output_schema)
+                    validator.validate(replay.structured_content)
+                    assert not validator.is_valid({"ok": True, "trace_id": "x", "data": {}})
+                    assert not validator.is_valid({"ok": False, "trace_id": "x", "error": {}})
                 final = order_state(db, owner)
                 assert len(final.orders) == len(final.lines) == 1
                 assert len(final.events) == 2 and not final.basket[2]
