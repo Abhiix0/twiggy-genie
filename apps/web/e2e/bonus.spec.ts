@@ -284,3 +284,35 @@ for (const width of [390, 1440]) {
     expect((await orders()).items[0].status).not.toBe("CANCELLED");
   });
 }
+
+test("a fresh chat discovers constrained biryani without model recovery", async ({ page }) => {
+  await onboard(page, {
+    city: "Hyderabad", budget: 500,
+    beforeSave: async () => {
+      await page.getByLabel("Diet", { exact: true }).selectOption("nonveg");
+      await page.getByRole("checkbox", { name: "Peanuts" }).uncheck();
+    },
+  });
+  await page.goto("/genie");
+  const cart = async () => (await page.request.get("/api/commerce/cart")).json();
+  const before = await cart();
+  expect(before.items).toHaveLength(0);
+  await sendAndWaitForReply(page, "Show me vegetarian biryani under ₹300 without peanuts");
+  const cards = page.locator("li[data-dish-id]");
+  await expect(cards.first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh conversation and cart" })).toHaveCount(0);
+  await expect(page.getByText(/model is unavailable/i)).toHaveCount(0);
+  expect(await cart()).toEqual(before);
+  const first = await cards.first().getAttribute("data-dish-id");
+  expect(first).toBeTruthy();
+  await page.reload();
+  await expect(cards.first()).toHaveAttribute("data-dish-id", first!);
+  await sendAndWaitForReply(page, "Add the first one");
+  const added = await cart();
+  expect(added.items).toHaveLength(1);
+  expect(added.items[0].dish.dish_id).toBe(first);
+  expect(added.items[0].dish.veg_type).toBe("veg");
+  expect(added.items[0].dish.allergens).not.toContain("peanut");
+  expect(added.total_paise).toBeLessThanOrEqual(30000);
+  expect((await (await page.request.get("/api/commerce/orders")).json()).total_count).toBe(0);
+});
