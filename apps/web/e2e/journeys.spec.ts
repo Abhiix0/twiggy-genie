@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import manifest from "../public/food/manifest.json" with { type: "json" };
-import { addFirst, onboard, openRestaurant, screenshot, send } from "./support";
+import { addFirst, onboard, openRestaurant, screenshot, send, sendAndWaitForReply } from "./support";
 import { cuisines, type Page as CataloguePage, type Restaurant } from "../lib/commerce";
 
 test("catalogue filters intersect and survive refresh, pagination and menu navigation", async ({ page }) => {
@@ -289,7 +289,7 @@ test("separate manual budget and high-value acknowledgments", async ({ page }) =
 test("a restored Genie ordinal selects the exact displayed catalogue item", async ({ page }) => {
   await onboard(page, { city: "Hyderabad" });
   await page.goto("/genie");
-  await send(page, "Show me biryani restaurants under ₹900");
+  await sendAndWaitForReply(page, "Show me biryani restaurants under ₹900");
   const cards = page.locator(".recommendation-list > li");
   await expect(cards.nth(1)).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Response complete" })).toBeVisible();
@@ -297,7 +297,7 @@ test("a restored Genie ordinal selects the exact displayed catalogue item", asyn
   expect(second).toMatch(/^D\d{4}$/);
   await page.reload();
   await expect(cards.nth(1)).toHaveAttribute("data-dish-id", second!);
-  await send(page, "Add the second one");
+  await sendAndWaitForReply(page, "Add the second one");
   await expect(page.getByText("I added the selected recommendation to your cart.")).toBeVisible();
   const basket = await (await page.request.get("/api/commerce/cart")).json();
   expect(basket.items.map((line: { dish: { dish_id: string } }) => line.dish.dish_id)).toEqual([second]);
@@ -379,7 +379,7 @@ test("responsive navigation and accessible mobile cart sheet", async ({ page }) 
   await page.keyboard.press("Escape");
   await expect(sheet).not.toBeVisible();
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Genie" }).click();
-  await send(page, "Find a vegetarian dinner under ₹500");
+  await sendAndWaitForReply(page, "Find a vegetarian dinner under ₹500");
   await expect(page.getByRole("heading", { name: "From the catalogue" })).toBeVisible();
   await screenshot(page, "genie-390");
   await expect(page.getByRole("button", { name: /Open cart ·/ })).toBeHidden();
@@ -419,7 +419,7 @@ test("Genie transport failure restores the composer without replaying a message"
   await expect(page.getByRole("alert").filter({ hasText: "Connection interrupted" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop generation" })).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh conversation and cart" }).click();
-  await send(page, "Show my cart");
+  await sendAndWaitForReply(page, "Show my cart");
   await expect(page.getByText("Here is the current cart.", { exact: true })).toBeVisible();
   await expect(page.getByText("Order a vegetarian lunch", { exact: true })).toHaveCount(0);
   expect(blocked).toBe(1);
@@ -490,7 +490,11 @@ test("checkout address changes invalidate quotes and keep incompatible cart chan
   await page.getByRole("button", { name: "Save preferences" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "outside the selected city's delivery area" })).toBeVisible();
   await page.getByLabel("Delivery city").selectOption("Delhi");
+  const conflict = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && new URL(response.url()).pathname === "/api/commerce/profile",
+  );
   await page.getByRole("button", { name: "Save preferences" }).click();
+  expect((await conflict).status()).toBe(409);
   await expect(page.getByRole("link", { name: "Review and edit the items in your cart" })).toBeVisible();
   expect((await (await page.request.get("/api/commerce/cart")).json()).items).toHaveLength(1);
   await page.getByLabel("Delivery city").selectOption("Bengaluru");
@@ -535,7 +539,7 @@ test("an interrupted Genie stream restores conversation and cart state", async (
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
   await expect(page.getByText("Stop this discovery after opening the stream.", { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Current cart" }).getByText("0 items")).toBeVisible();
-  await send(page, "Find a vegetarian dinner under ₹500");
+  await sendAndWaitForReply(page, "Find a vegetarian dinner under ₹500");
   await expect(page.getByRole("heading", { name: "From the catalogue" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
 });
