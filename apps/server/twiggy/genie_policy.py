@@ -210,9 +210,13 @@ LABEL = (
     + r")\b"
 )
 ALLERGEN_ITEM = re.compile(rf"(?:any\s+)?(?:listed\s+)?(?P<label>{LABEL})")
-ALLERGEN_SUFFIX = re.compile(rf"\b(?P<label>{LABEL})[- ](?:free|allergy)\b")
+LIST_JOIN = r"\s*(?:,\s*(?:(?:and|or)\s+)?|(?:\band(?:/or| also)?\b|\bor\b|&|/)\s*)"
+COORDINATION = re.compile(LIST_JOIN)
+LABEL_LIST = rf"{LABEL}(?:{LIST_JOIN}{LABEL})*"
+ALLERGEN_SUFFIX = re.compile(rf"\b(?P<labels>{LABEL_LIST})[- ](?:free|allergy)\b")
 EXCLUSION = re.compile(
     r"\b(?P<cue>no|without|avoid|exclude|allergic to|allergy to|"
+    r"(?:does not|doesn't|must not|should not|shouldn't|do not|don't) (?:contain|include)|"
     r"(?:cannot|can't|can not) (?:eat|have|consume|tolerate))\s+"
 )
 NEGATED_ALLERGY = re.compile(
@@ -221,9 +225,9 @@ NEGATED_ALLERGY = re.compile(
 )
 ALLERGY_DECLARATION = re.compile(
     rf"(?:i (?:have an? |am allergic to |(?:cannot|can't|can not) (?:eat|have|consume|tolerate) )|"
-    rf"no |without ){LABEL}(?: (?:allergy|please))?"
+    rf"no |without |avoid |exclude ){LABEL_LIST}(?: (?:allergy|please))?"
+    rf"|{LABEL_LIST}[- ]free(?: please)?"
 )
-COORDINATION = re.compile(r"\s*(?:,\s*(?:and(?:/or)?\s+|or\s+)?|(?:\band(?:/or)?\b|\bor\b|&)\s*)")
 NON_LIST = re.compile(
     r"(?:more than|less than|later than|need|problem|thanks|thank you|preference|extra|"
     r"find|show|order|add|make|i\b|it\b|under|within|spicy|spending|waiting|"
@@ -250,8 +254,12 @@ def read_allergen_exclusions(
     text = NEGATED_ALLERGY.sub("", text)
     allergens: set[Allergen] = set()
     question: Literal["nuts", "label"] | None = None
-    if pending == "nuts" and text in {"both", "both please", "exclude both", "avoid both"}:
-        return {Allergen.PEANUT, Allergen.TREE_NUT}, None
+    if pending == "nuts" and re.match(
+        r"^(?:(?:exclude|avoid) )?both(?: please)?"
+        r"(?:$|[, ]+(?:and )?(?:no|avoid|without|exclude)\b)",
+        text,
+    ):
+        allergens.update((Allergen.PEANUT, Allergen.TREE_NUT))
 
     def add(label: str) -> None:
         nonlocal question
@@ -285,7 +293,7 @@ def read_allergen_exclusions(
         rest = text[match.end() :]
         read_list(rest, allergy="allerg" in match["cue"])
     for match in ALLERGEN_SUFFIX.finditer(text):
-        add(match["label"])
+        read_list(match["labels"], allergy=True)
     if pending and not allergens:
         answer = text.removeprefix("both ")
         if ALLERGEN_ITEM.match(answer):
@@ -578,6 +586,8 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.clear_selection()
         state.cuisine, state.min_spice, state.max_spice = None, None, None
         return "Which meal would you like to look for?"
+    if re.fullmatch(r"(?:please )?(?:no|avoid) non[- ]?veg(?:etarian)?(?: please)?", normalized):
+        normalized = "vegetarian"
     allergens, state.allergen_clarification = read_allergen_exclusions(
         normalized, state.allergen_clarification
     )

@@ -1198,8 +1198,9 @@ class Runner:
             r"(?:show(?: me)? |what(?: is|'s) )(?:my |the )?(?:default |food )?budget\??",
             normalized,
         )
-        policy_text = normalized[: address.start()] if address else normalized
-        policy_text = MODEL_QUOTA.sub("", FOOD_QUOTA.sub("", policy_text))
+        # A delivery instruction may precede dietary or price limits. A bare street
+        # number has no monetary cue and must not be interpreted as a budget.
+        policy_text = MODEL_QUOTA.sub("", FOOD_QUOTA.sub("", normalized))
         uses_budget = bool(FOOD_BUDGET.search(policy_text))
         policy_text = FOOD_BUDGET.sub("", policy_text)
         prior_constraints = state.constraints.model_copy(deep=True)
@@ -1213,8 +1214,18 @@ class Runner:
         if condition:
             limits = parse_limits(MODEL_QUOTA.sub("", condition[1]))
             exclusions, clarification = read_allergen_exclusions(condition[1], None)
+            # A budget question already blocks edits until the user supplies a total.
+            # Do not require an unrelated reset after the requested answer arrives.
+            budget_prompt = state.budget_clarification is not None and bool(
+                re.fullmatch(
+                    r"(?:(?:you can )?(?:meet|respect) |(?:it is |it's )?(?:within|under) )?"
+                    r"(?:my |the )?(?:food )?budget",
+                    condition[1],
+                )
+            )
             state.unresolved_condition = not (
-                limits.total is not None
+                budget_prompt
+                or limits.total is not None
                 or limits.unit is not None
                 or limits.minutes is not None
                 or exclusions
