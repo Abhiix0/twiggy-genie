@@ -43,7 +43,8 @@ def test_allergy_declarations_tighten_search_and_checkout(
                 await stream(http, token, room, "Show me biryani restaurants"), "recommendations"
             )
             assert choices["items"] and all("dairy" not in d["allergens"] for d in choices["items"])
-            await stream(http, token, room, "add the first one")
+            added = payload(await stream(http, token, room, "add the first one"), "cart_updated")
+            assert added["items"][0]["dish"]["dish_id"] == choices["items"][0]["dish_id"]
             preview = payload(await stream(http, token, room, "checkout"), "confirmation_required")
             assert all("dairy" not in d["allergens"] for d in preview["quote"]["items"])
             assert not order_state(db, owner).orders

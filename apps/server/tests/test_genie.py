@@ -114,8 +114,12 @@ async def stream(
 
 
 def payload(events: list[Payload], name: str) -> Payload:
-    result: Payload = next(entry["payload"] for entry in events if entry["type"] == name)
-    return result
+    for entry in events:
+        if entry["type"] == name:
+            result: Payload = entry["payload"]
+            return result
+    outcomes = [(entry["type"], entry["payload"].get("code")) for entry in events]
+    pytest.fail(f"Missing {name}. Observed SSE event types and error codes: {outcomes}")
 
 
 def test_disabled_provider_grounded_discovery_ordinals_and_owned_history(
