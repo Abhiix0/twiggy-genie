@@ -1,10 +1,11 @@
 import asyncio
+from typing import Literal
 
 import httpx2
 import pytest
 from live_http import live_server
 from pydantic import SecretStr
-from sqlalchemy import Engine, any_, select
+from sqlalchemy import Engine, any_, literal, select
 from sqlalchemy.orm import Session
 from test_commerce import headers, owner_token
 from test_genie import PATH, Scripted, new_conversation, payload, server, stream
@@ -22,7 +23,10 @@ SEARCH = "Show me vegetarian biryani under ₹300 without peanuts"
 
 @pytest.mark.parametrize("mode", ["disabled", "auto", "groq", "scripted"])
 def test_first_turn_search(
-    database_url: SecretStr, db: Engine, monkeypatch: pytest.MonkeyPatch, mode: str
+    database_url: SecretStr,
+    db: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["auto", "disabled", "groq", "scripted"],
 ) -> None:
     calls: list[Payload] = []
     original = McpBridge.call
@@ -46,7 +50,7 @@ def test_first_turn_search(
                     Dish.name.ilike("%biryani%"),
                     Dish.veg_type == "veg",
                     Dish.price_paise <= 30000,
-                    "peanut" != any_(Dish.allergens),
+                    literal("peanut") != any_(Dish.allergens),
                 )
             )
         }
@@ -56,7 +60,7 @@ def test_first_turn_search(
         settings = Settings(
             app_env="production" if mode == "auto" else "test",
             database_url=database_url,
-            genie_provider_mode="auto" if provider else mode,
+            genie_provider_mode="auto" if mode == "scripted" else mode,
             groq_api_key=None,
         )
         async with (
