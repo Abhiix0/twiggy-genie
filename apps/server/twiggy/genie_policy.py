@@ -491,6 +491,50 @@ def catalogue_request(text: str, excludes: set[Allergen]) -> CatalogueRequest | 
     return None
 
 
+def named_discovery(meal: str) -> CatalogueRequest | None:
+    """Keep the complete dish name after removing only parsed search filters."""
+    if NEGATION.search(meal) or re.search(r"\bmild\b", meal) and re.search(r"\bspicy\b", meal):
+        return None
+    meal = re.sub(rf"{EXCLUSION.pattern}(?:any )?(?:listed )?{LABEL_LIST}", " ", meal)
+    meal = ALLERGEN_SUFFIX.sub(" ", meal)
+    meal = " ".join(meal.replace(",", " ").split())
+    verb = re.match(r"^(?:please )?(?:show|find|suggest|recommend|list)(?: me)? ", meal)
+    if not verb:
+        return None
+    subject = meal[verb.end() :].removesuffix(" please")
+    count = re.search(
+        rf"\bfor ({QUANTITY})(?: people| persons| diners| guests| portions?| plates?| items)?\b",
+        subject,
+    )
+    portions = 1
+    if count:
+        portions = portion_count(count[1])
+        subject = subject[: count.start()] + subject[count.end() :]
+    subject = PER_UNIT.sub(" ", subject)
+    subject = re.sub(
+        r"\b(?:non[- ]?veg(?:etarian)?|veg|vegetarian|jain|eggetarian|mild|spicy)\b", " ", subject
+    )
+    name = " ".join(subject.split()).removeprefix("a ").removesuffix(" and")
+    if not re.fullmatch(r"[a-z][a-z'-]*(?: [a-z][a-z'-]*){0,4}", name):
+        return None
+    if re.search(
+        r"\b(?:food|meal|dinner|breakfast|lunch|supper|menu|dish|dishes|options|something|"
+        r"cart|order|swap|add|remove|replace|change|it|that|my|not|no|without|or|and|for|if)\b",
+        name,
+    ):
+        return None
+    for cuisine in Cuisine:
+        if name.removesuffix(" restaurants") == cuisine.value.casefold():
+            restaurants = name.endswith(" restaurants") or cuisine is not Cuisine.BIRYANI
+            return CatalogueRequest(
+                cuisine=cuisine,
+                restaurants=restaurants,
+                query=None if restaurants else name,
+                portions=portions,
+            )
+    return CatalogueRequest(query=name, portions=portions)
+
+
 def read_only_catalogue(text: str) -> CatalogueRequest | None:
     """Recognize bounded discovery requests without sending them to the provider."""
     meal = FOOD_BUDGET.sub("", CAP.sub("", ETA.sub("", text)))
@@ -536,7 +580,7 @@ def read_only_catalogue(text: str) -> CatalogueRequest | None:
         meal,
     ):
         return CatalogueRequest(portions=portion_count(match[1]))
-    return None
+    return named_discovery(meal)
 
 
 def localized_catalogue(text: str, *, dish_context: bool = False) -> CatalogueRequest:

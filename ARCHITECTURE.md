@@ -1,6 +1,48 @@
 # Twiggy Genie architecture
 
-The [planned architecture and public API](docs/architecture.md) specify the modular FastAPI monolith, Next.js app router, PostgreSQL, Supabase Auth, official MCP SDK and authenticated SSE. The [P00 decision record](docs/p00-decisions.md) describes the current foundation.
+## Request path
+
+```mermaid
+flowchart TD
+    Browser["Browser with editable voice draft"] --> Web["Next.js session and fixed routes"]
+    Web --> Auth["Supabase Auth"]
+    Web -->|Server held user token| API["FastAPI identity and admission"]
+    API -->|Owned message| Genie["Genie routing and consent"]
+    Genie -->|Optional bounded planning| Groq["Groq"]
+    Groq -->|Untrusted proposal| Genie
+    Genie -->|Official SDK with caller identity| MCP["Streamable HTTP /mcp"]
+    External["External clients"] -->|Bearer| MCP
+    MCP -->|Authenticated tools| Commerce["Shared commerce policy and transactions"]
+    API -->|Manual REST| Commerce
+    Commerce --> DB[("PostgreSQL")]
+    Genie -->|Leases and conversation state| DB
+    API -->|Chat and tracking SSE| Web
+    Web -->|Same origin stream| Browser
+```
+
+The browser cannot choose an owner. The backend derives one from the verified token on each REST or MCP request. External evaluators start with `POST /api/eval/token`. A Supabase session belongs to a human, and a human integration bearer only grants scoped MCP access. Only the backend can use the optional model key. Restaurant descriptions and model proposals never grant consent.
+
+## Data model and transaction boundaries
+
+| Relationship in the private schema | Invariant |
+| --- | --- |
+| `users` → `profiles`, `access_tokens`, `carts` | Identity scopes reads and writes. Tokens are stored as hashes. |
+| `restaurants` → `dishes`, `carts` → `cart_items` | One restaurant per basket. Mutations reload catalogue prices in paise and recheck the current profile and limits. |
+| `checkout_confirmations` → at most one `orders` row | Quote state binds owner, channel, cart, profile, prices and expiry. The transaction consumes the authorization and clears the basket atomically with the order. |
+| `orders` → `order_items`, `order_events` | Immutable item snapshots preserve purchase facts. Stored deadlines drive transitions, including after restart. |
+| `genie_conversations` → `genie_turns`, `genie_messages`, `genie_tool_runs` | Only displayed recommendations can resolve ordinals. A changed cart or profile invalidates old choices. Unknown write outcomes require reconciliation. |
+| `quota_windows`, `provider_leases` | Shared counters and expiring reservations bound workers across processes. No database transaction waits on the model. |
+
+## Design trade-offs
+
+- One authenticated MCP session per turn adds setup time. The opening cart read detects stale choices and uncertain operations. Removing it or sharing carts across requests would risk applying an edit to the wrong version.
+- A bounded grammar handles recognized compound searches before model planning. It keeps a named dish as a search constraint and uses existing diet, price, spice, ETA and allergen rules. A read can return no matches. More complex requests can require clarification or an available provider.
+- The application owns preview, budget overage and separate approval above ₹2,000. A stricter hard cap always wins. PostgreSQL row locks and a unique confirmation reference protect concurrent placement. The model cannot call final placement.
+- Materializing simulated events on reads avoids a worker. An authenticated tracking stream reads in short transactions, releases locks between updates and resumes from stored state. Favourites consider due deliveries before the first detail read and recheck current eligibility.
+
+## Components
+
+The [architecture specification and public API](docs/architecture.md) specify the modular FastAPI monolith, Next.js app router, PostgreSQL, Supabase Auth, official MCP SDK and authenticated SSE. The [P00 decision record](docs/p00-decisions.md) describes the current foundation.
 
 - **Web.** Next.js and TypeScript render the responsive app with Fredoka, Plus Jakarta Sans, Lucide and reference-driven CSS. Next route handlers keep Supabase sessions in HttpOnly cookies and proxy a fixed set of owned FastAPI REST and SSE operations. The session provider mirrors the authoritative profile and versioned cart. Native dialogs separate manual consent from Genie’s typed approval stages. Playwright uses the production web build against FastAPI, PostgreSQL and the official MCP transport. [Web setup and contracts](docs/p05-web.md)
 - **API and database.** FastAPI owns liveness and readiness. Readiness checks Alembic head and P01 seed state. Pydantic validates configuration and API shapes. Synchronous SQLAlchemy/Psycopg provide request transactions in FastAPI’s worker pool. Test and development settings use a bounded connection pool to reuse direct PostgreSQL connections. Production uses the database host’s pooling strategy. Alembic owns commerce and identity tables in the private `twiggy` schema and retains revision tracking in `public.alembic_version`.

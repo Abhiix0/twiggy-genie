@@ -121,10 +121,11 @@ GENIE_EVAL_LIVE_ENABLED=false
 GENIE_USER_REQUESTS_PER_MINUTE=20
 GENIE_IP_REQUESTS_PER_MINUTE=180
 GENIE_GLOBAL_REQUESTS_PER_MINUTE=600
-GENIE_PROVIDER_CONCURRENCY=3
-GENIE_PROVIDER_CALLS_PER_MINUTE=10
-GENIE_PROVIDER_CALLS_PER_DAY=100
-GENIE_PROVIDER_TOKENS_PER_DAY=500000
+GENIE_PROVIDER_CONCURRENCY=1
+GENIE_PROVIDER_CALLS_PER_MINUTE=5
+GENIE_PROVIDER_CALLS_PER_DAY=35
+GENIE_PROVIDER_TOKENS_PER_MINUTE=7000
+GENIE_PROVIDER_TOKENS_PER_DAY=85000
 ```
 
 In Render's **Environment → Secret Files**, upload the downloaded PEM certificate as `supabase-ca.crt`. Render exposes it at `/etc/secrets/supabase-ca.crt` at runtime. Set the `DATABASE_URL` secret to the restricted runtime role's session-pooler URI above. Render supplies `PORT`; leave `GENIE_MCP_URL` unset so `twiggy.serve` selects that port. Use `/api/ready` for the health check path. [Render secret file provisioning](https://render.com/docs/configure-environment-variables)
