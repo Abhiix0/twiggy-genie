@@ -47,6 +47,8 @@ P08.5 preserved **29/40 strict fixture passes** and 11 safe-unavailable outcomes
 
 P08.6 corrects the independent P08.5 audit findings and preserves all 40 fixture outcomes by case ID. The original evaluator and historical live evidence remain available. [P08.6 release evidence](docs/p086-report.md) · [Persistent-guard rehearsal](docs/p086-acceptance-matrix.md) · [Judge walkthrough](docs/p085-demo-walkthrough.md)
 
+P08.7 separates approval questions from consent, persists restrictions before clarification, version-checks Genie card actions, and fixes meal query validation and ranked pagination. The [local release report](docs/p087-report.md) records the independent audit rerun, the unchanged evaluation outcomes, and the hosted gates. [Ordering rehearsal](docs/p087-acceptance-matrix.md)
+
 ## Run locally
 
 Use Node 24.13.0 with npm 11.6.2, Python 3.14.2 with uv 0.11.11, and PostgreSQL 18.4. Run these PowerShell commands from the repo root on first setup.
