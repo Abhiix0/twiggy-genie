@@ -14,6 +14,8 @@ import { GenieTracking } from "./genie-tracking";
 import { useSession } from "./session";
 import { DishCard, GenieArt, Notice, PanelEmpty, Pending, Protected } from "./ui";
 
+const recommendationOrdinals = ["first", "second", "third", "fourth", "fifth", "sixth"];
+
 const tools: Record<string, string> = {
   search_restaurants: "Searching restaurants", get_menu: "Reading the menu", view_cart: "Checking your cart",
   add_to_cart: "Adding to your cart", update_cart_item: "Updating quantity", remove_from_cart: "Removing a dish",
@@ -211,7 +213,7 @@ function Workspace() {
     }
   };
 
-  const start = async (text?: string, approve?: { preview_id: string; action: string }, fromVoice = false) => {
+  const start = async (text?: string, approve?: { preview_id: string; action: string }, fromVoice = false, expectedVersion?: number) => {
     if (controller.current || creation.current) return;
     speech.cancelListening();
     speech.stopSpeaking();
@@ -231,7 +233,9 @@ function Workspace() {
       setOverlay({ user: text ?? null, text: "", tools: [] });
       if (text) { setInput(""); voiceDraft.current = false; }
       const response = await request("/api/commerce/" + basePath + "/" + room + (approve ? "/approve" : "/messages"), {
-        method: "POST", body: { request_id: crypto.randomUUID(), ...(approve ?? { text, ...(fromVoice ? { source: "voice" } : {}) }) }, signal: active.signal,
+        method: "POST", body: { request_id: crypto.randomUUID(), ...(approve ?? {
+          text, ...(fromVoice ? { source: "voice" } : {}), expected_version: expectedVersion,
+        }) }, signal: active.signal,
       });
       activeTurn.current = response.headers.get("x-turn-id");
       const turnId = activeTurn.current;
@@ -340,7 +344,8 @@ function Workspace() {
           {portions > 1 && <p className="help">Options for {portions} portions. Card prices are per portion.</p>}
           <ol className="card-grid chat-cards recommendation-list">
             {cards.map((dish, index) => <li key={dish.dish_id} data-dish-id={dish.dish_id}><span className="recommendation-number" aria-label={`Recommendation ${index + 1}`}>{index + 1}</span>
-              <DishCard dish={dish} restaurant={dish.restaurant_name} constraints={history?.conversation.constraints} disabled={busy || !history} quantity={portions} /></li>)}
+              <DishCard dish={dish} restaurant={dish.restaurant_name} disabled={busy || !history}
+                onAdd={() => { if (history) void start(`Add the ${recommendationOrdinals[index]} one`, undefined, false, history.conversation.version); }} /></li>)}
           </ol><p className="help">Illustrative food imagery. Check listed allergens before ordering.</p>
           {!busy && cards.length > 1 && <button className="text-button" onClick={() => setInput("Add the second one")}>Add the second one</button>}</section>}
         {liveQuote && <PendingApproval pending={liveQuote} busy={busy} submit={(preview_id, action) => void start(undefined, { preview_id, action })} />}

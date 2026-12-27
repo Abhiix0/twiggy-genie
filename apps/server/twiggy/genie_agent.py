@@ -14,16 +14,27 @@ from pydantic import BaseModel, SecretStr
 from twiggy.catalogue.recommendations import MealPeriod
 from twiggy.config import Settings
 from twiggy.errors import DomainError
-from twiggy.genie_language import MEAT, LanguageTurn, interpret, local_reply
+from twiggy.genie_language import (
+    MEAT,
+    QUESTION_MARKS,
+    LanguageTurn,
+    interpret,
+    is_question,
+    local_reply,
+)
 from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
+    ALLERGY_DECLARATION,
     COMMERCE_FEEDBACK,
+    CONDITIONAL_MILD,
     FOOD_BUDGET,
     FOOD_QUOTA,
     LAST_ORDER,
+    MODEL_QUOTA,
     NAMED_ORDER,
     ORDER_HISTORY,
     ORDINAL_ACTION,
+    ORDINAL_PORTIONS,
     ORDINALS,
     SIMILAR_ORDER,
     SWAP_TARGET,
@@ -42,10 +53,13 @@ from twiggy.genie_policy import (
     mentioned_order,
     normalize,
     outside_delivery_city,
+    parse_limits,
     portion_count,
     quantity_edit,
+    read_allergen_exclusions,
     read_only_catalogue,
     text_approval,
+    unknown_condition,
 )
 from twiggy.genie_provider import Payload, Provider, ProviderReply
 from twiggy.genie_state import (
@@ -356,7 +370,16 @@ class Runner:
         pending.presented = True
         await self.checkpoint()
 
+    def check_checkout_spice(self) -> None:
+        if self.turn.state.mild_checkout and any(
+            line["dish"]["spice_level"] > 2 for line in self.cart["items"]
+        ):
+            raise DomainError(
+                409, "SPICE_LIMIT_EXCEEDED", "Choose dishes listed at 2/5 spice or lower."
+            )
+
     async def preview(self, bridge: McpBridge) -> None:
+        self.check_checkout_spice()
         check_quote(
             {**self.cart, "items": [line["dish"] for line in self.cart["items"]]},
             self.turn.state.constraints,
@@ -494,6 +517,8 @@ class Runner:
         max_spice = None if replacement and replacement.more_spicy else state.max_spice
         minimum = max(min_spice or 0, args.get("min_spice_level", 0))
         maximum = min(max_spice if max_spice is not None else 5, args.get("max_spice_level", 5))
+        if state.mild_checkout:
+            maximum = min(maximum, 2)
         if replacement:
             old = replacement.line["dish"]
             if replacement.less_spicy:
@@ -771,7 +796,9 @@ class Runner:
                 "Choose a dish, or open Orders to review the original basket."
             )
 
-    async def choose_ordinal(self, bridge: McpBridge, verb: str, index: int) -> None:
+    async def choose_ordinal(
+        self, bridge: McpBridge, verb: str, index: int, *, quantity: int | None = None
+    ) -> None:
         state = self.turn.state
         if verb == "remove":
             lines = self.cart["items"]
@@ -791,14 +818,18 @@ class Runner:
         if index >= len(state.recommendations):
             self.clarify("Which recommendation do you mean? I can look up fresh options.")
             return
+        portions = state.recommendation_portions if quantity is None else quantity
+        if not 1 <= portions <= MAX_LINE_QUANTITY:
+            self.clarify(f"How many portions would you like, from 1 to {MAX_LINE_QUANTITY}?")
+            return
         choice = str(state.recommendations[index]["dish_id"])
         if verb == "order":
             if self.cart["items"]:
                 self.clarify("Should I preview your current cart or add that recommendation first?")
                 return
-            await self.prepare_order(bridge, choice, state.recommendation_portions)
+            await self.prepare_order(bridge, choice, portions)
         else:
-            await self.add_choice(bridge, choice, state.recommendation_portions)
+            await self.add_choice(bridge, choice, portions)
             self.say("I added the selected recommendation to your cart.")
 
     async def plan(
@@ -1094,11 +1125,12 @@ class Runner:
 
     async def dispatch(self, bridge: McpBridge, text: str, approval: Approval | None) -> None:
         state = self.turn.state
-        question_form = text.rstrip().endswith("?")
+        question_form = is_question(text)
         interpretation = LanguageTurn(text) if approval else interpret(text)
         self.hinglish = interpretation.hinglish
         text = interpretation.text
         self.cart = await self.tool(bridge, "view_cart", {})
+        had_recommendations = bool(state.recommendations)
         if state.recommendations and (
             state.recommendation_cart_version != self.cart["version"]
             or state.recommendation_profile_version != self.turn.profile_version
@@ -1106,7 +1138,191 @@ class Runner:
             state.clear_selection()
             await self.checkpoint()
         pending = state.pending
-        if pending and pending.display.stage in {"placing", "uncertain"}:
+        recovering_placement = pending and pending.display.stage in {"placing", "uncertain"}
+        recovering = (
+            recovering_placement or state.cart_uncertain or state.order_uncertain is not None
+        )
+        consent_question = None
+        if approval is None and question_form:
+            candidate = text.rstrip(" .!！。" + QUESTION_MARKS)
+            approval_question = text_approval(candidate) or re.search(
+                r"\b(?:approve|confirm|place)\b.*\b(?:order|quote|budget|high value)\b",
+                text,
+                re.I,
+            )
+            cancellation_question = re.search(
+                r"\b(?:cancel\b.*\border|order\b.*\bcancel)\b", text, re.I
+            )
+            if approval_question:
+                consent_question = (
+                    "Use the displayed checkout action when you are ready to approve."
+                )
+            elif cancellation_question and not self.voice:
+                consent_question = (
+                    "Would you like to cancel? Open that order and choose Cancel order."
+                )
+        action = (
+            None
+            if question_form or interpretation.clarify or interpretation.browse
+            else text_approval(text)
+        )
+        if approval:
+            action = approval.action
+        if action and not recovering:
+            if pending is None:
+                if action == "reject":
+                    self.say("Okay. No order was submitted for this request.")
+                    return
+                raise DomainError(
+                    409, "APPROVAL_REQUIRED", "Ask for a checkout preview before approving."
+                )
+            if self.voice and action != "reject":
+                self.say(
+                    "For a spoken request, use the visible approval button to place the order."
+                )
+                return
+            if action != "reject":
+                if state.unresolved_condition or state.unverified_ingredients:
+                    self.clarify("What restriction should apply before checkout?")
+                    return
+                self.check_checkout_spice()
+                check_quote(pending.display.quote.model_dump(mode="json"), state.constraints)
+            await self.process_approval(bridge, pending, action, approval)
+            return
+        normalized = normalize(text)
+        if not recovering and normalized in {"show my cart", "view my cart", "what's in my cart"}:
+            self.emit("cart_updated", self.cart)
+            self.say("Here is the current cart.")
+            return
+        if not recovering and (
+            ORDER_HISTORY.fullmatch(normalized) or LAST_ORDER.fullmatch(normalized)
+        ):
+            await self.order_history_turn(bridge, normalized)
+            return
+        address_request = r"\b(?:delivery address|(?:change|set|update) (?:my |the )?address)\b"
+        ai_quota = False
+        resumed_quota = False
+        if state.quota_request is not None:
+            original, state.quota_request = state.quota_request, None
+            if normalized in {"food", "budget", "food budget", "my food budget"}:
+                text = FOOD_QUOTA.sub("within my food budget", original)
+                normalized = normalize(text)
+                resumed_quota = True
+            elif normalized in {"ai", "ai quota", "ai usage", "ai usage allowance"}:
+                ai_quota = True
+        address = re.search(address_request, normalized)
+        ai_quota = ai_quota or bool(MODEL_QUOTA.search(normalized))
+        needs_quota = FOOD_QUOTA.search(normalized) or re.fullmatch(
+            r"(?:show(?: me)? |what(?: is|'s) )?(?:my |the )?quota\??", normalized
+        )
+        asks_budget = re.fullmatch(
+            r"(?:show(?: me)? |what(?: is|'s) )(?:my |the )?(?:default |food )?budget\??",
+            normalized,
+        )
+        # A delivery instruction may precede dietary or price limits. A bare street
+        # number has no monetary cue and must not be interpreted as a budget.
+        policy_text = MODEL_QUOTA.sub("", FOOD_QUOTA.sub("", normalized))
+        uses_budget = bool(FOOD_BUDGET.search(policy_text))
+        policy_text = FOOD_BUDGET.sub("", policy_text)
+        prior_constraints = state.constraints.model_copy(deep=True)
+        if consent_question:
+            policy_text = re.sub(r"\bbudget\b(?!\s+(?:is |of |to )?\d)", "", policy_text)
+        question = None if asks_budget else apply_text_constraints(state, policy_text.strip())
+        condition = re.match(
+            r"^(?:yes|haan|han|approve|confirm)\b.*?\b(agar|only if|if|unless)\b\s*(.*)",
+            normalized,
+        )
+        mild_condition = False
+        if condition:
+            terms = condition[2]
+            limits = parse_limits(MODEL_QUOTA.sub("", terms))
+            exclusions, clarification = read_allergen_exclusions(terms, None)
+            mild_condition = condition[1] != "unless" and bool(CONDITIONAL_MILD.search(terms))
+            if mild_condition:
+                state.mild_checkout = True
+                state.min_spice, state.max_spice = None, 2
+            # A budget question already blocks edits until the user supplies a total.
+            # Do not require an unrelated reset after the requested answer arrives.
+            budget_prompt = state.budget_clarification is not None and bool(
+                re.fullmatch(
+                    r"(?:(?:you can )?(?:meet|respect) |(?:it is |it's )?(?:within|under) )?"
+                    r"(?:my |the )?(?:food )?budget",
+                    terms,
+                )
+            )
+            supported = (
+                mild_condition
+                or limits.total is not None
+                or limits.unit is not None
+                or limits.minutes is not None
+                or exclusions
+                or clarification
+            )
+            state.unresolved_condition = condition[1] == "unless" or (
+                not budget_prompt and (not supported or unknown_condition(terms))
+            )
+        state.unverified_ingredients = list(
+            dict.fromkeys((*state.unverified_ingredients, *interpretation.unverified_ingredients))
+        )
+        if not interpretation.clarify and re.search(
+            r"(?<!non[- ])\b(?:veg|vegetarian|jain)\b", normalized
+        ):
+            state.unverified_ingredients = [
+                ingredient
+                for ingredient in state.unverified_ingredients
+                if not re.fullmatch(MEAT, ingredient)
+            ]
+        if state.unverified_ingredients and question is None:
+            question = (
+                "The catalogue cannot verify individual ingredients. "
+                "Would you like vegetarian options instead?"
+                if all(
+                    re.fullmatch(MEAT, ingredient) for ingredient in state.unverified_ingredients
+                )
+                else "The catalogue cannot verify this ingredient exclusion. "
+                "Would you like to clear the request and choose a listed restriction?"
+            )
+        if uses_budget:
+            default = self.cart["default_budget_paise"] // PAISE_PER_RUPEE
+            previous = state.constraints.max_total
+            state.constraints.max_total = default if previous is None else min(previous, default)
+            state.clear_selection()
+        changed = prior_constraints != state.constraints
+        if (
+            pending is not None
+            and not recovering_placement
+            and (not consent_question or changed or question)
+        ):
+            self.invalidate("invalidated")
+        if question or condition or interpretation.clarify or changed or address or needs_quota:
+            state.clear_selection()
+            revoke = bool(question or state.unresolved_condition or mild_condition)
+            if pending and changed:
+                try:
+                    check_quote(pending.display.quote.model_dump(mode="json"), state.constraints)
+                except DomainError:
+                    revoke = True
+            await self.write(
+                self.store.checkpoint,
+                self.turn,
+                pending if revoke and not recovering_placement else None,
+            )
+        if (
+            had_recommendations
+            and not state.recommendations
+            and (
+                recovering
+                or question
+                or address
+                or needs_quota
+                or consent_question
+                or condition
+                or state.unresolved_condition
+                or interpretation.clarify
+            )
+        ):
+            self.emit("recommendations", {"items": [], "portions": 1, "alternatives": False})
+        if recovering_placement and pending is not None:
             await self.recover_order(bridge, pending)
             return
         if state.cart_uncertain:
@@ -1126,97 +1342,6 @@ class Runner:
                 f"I checked the earlier request. The current order status is {order['status']}."
             )
             return
-        action = None if interpretation.clarify or interpretation.browse else text_approval(text)
-        if approval:
-            action = approval.action
-        if action:
-            if pending is None:
-                if action == "reject":
-                    self.say("Okay. No order was submitted for this request.")
-                    return
-                raise DomainError(
-                    409, "APPROVAL_REQUIRED", "Ask for a checkout preview before approving."
-                )
-            if self.voice and action != "reject":
-                self.say(
-                    "For a spoken request, use the visible approval button to place the order."
-                )
-                return
-            await self.process_approval(bridge, pending, action, approval)
-            return
-        normalized = normalize(text)
-        if normalized in {"show my cart", "view my cart", "what's in my cart"}:
-            self.emit("cart_updated", self.cart)
-            self.say("Here is the current cart.")
-            return
-        if ORDER_HISTORY.fullmatch(normalized) or LAST_ORDER.fullmatch(normalized):
-            await self.order_history_turn(bridge, normalized)
-            return
-        if pending is not None:
-            self.invalidate("invalidated")
-        address_request = (
-            r"\b(?:delivery address|change (?:my |the )?address|set (?:my |the )?address)\b"
-        )
-        if re.search(address_request, text, re.I):
-            self.say("Update your delivery address through your profile.")
-            return
-        if state.quota_request is not None:
-            original, state.quota_request = state.quota_request, None
-            if normalized in {"food", "budget", "food budget", "my food budget"}:
-                text = FOOD_QUOTA.sub("within my food budget", original)
-                normalized = normalize(text)
-            elif normalized in {"ai", "ai quota", "ai usage", "ai usage allowance"}:
-                self.say(
-                    "Genie has a shared model usage limit. Menu and cart tools remain available."
-                )
-                return
-        if FOOD_QUOTA.search(normalized) or re.fullmatch(
-            r"(?:show(?: me)? |what(?: is|'s) )?(?:my |the )?quota\??", normalized
-        ):
-            state.quota_request = (
-                redact(normalized) if FOOD_QUOTA.search(normalized) else "show my budget"
-            )
-            self.clarify("Do you mean your food budget or your AI usage allowance?")
-            await self.checkpoint()
-            return
-        if re.fullmatch(
-            r"(?:show(?: me)? |what(?: is|'s) )(?:my |the )?(?:default |food )?budget\??",
-            normalized,
-        ):
-            default = self.cart["default_budget_paise"] / PAISE_PER_RUPEE
-            self.say(f"Your default food budget is ₹{default:,.2f} per order.")
-            return
-        uses_budget = bool(FOOD_BUDGET.search(normalized))
-        prior_constraints = state.constraints.model_copy(deep=True)
-        question = apply_text_constraints(
-            state, FOOD_BUDGET.sub("", normalized) if uses_budget else text
-        )
-        if interpretation.unverified_ingredient is not None:
-            state.unverified_ingredient = interpretation.unverified_ingredient
-        elif (
-            state.unverified_ingredient
-            and re.fullmatch(MEAT, state.unverified_ingredient)
-            and not interpretation.clarify
-            and re.search(r"(?<!non[- ])\b(?:veg|vegetarian|jain)\b", normalized)
-        ):
-            state.unverified_ingredient = None
-        if state.unverified_ingredient and question is None:
-            question = (
-                "The catalogue cannot verify individual ingredients. "
-                "Would you like vegetarian options instead?"
-                if re.fullmatch(MEAT, state.unverified_ingredient)
-                else "The catalogue cannot verify this ingredient exclusion. "
-                "Would you like to clear the request and choose a listed restriction?"
-            )
-        if uses_budget:
-            default = self.cart["default_budget_paise"] // PAISE_PER_RUPEE
-            previous = state.constraints.max_total
-            state.constraints.max_total = default if previous is None else min(previous, default)
-            state.clear_selection()
-        if question or interpretation.clarify or prior_constraints != state.constraints:
-            state.clear_selection()
-            tightened = prior_constraints != state.constraints or question is not None
-            await self.write(self.store.checkpoint, self.turn, pending if tightened else None)
         if outside_delivery_city(text, self.turn.delivery_city):
             raise DomainError(409, "CITY_MISMATCH", "Search within your profile’s delivery city.")
         if question:
@@ -1228,6 +1353,49 @@ class Runner:
                 state.budget_request = redact(text)
             await self.checkpoint()
             self.clarify(question)
+            return
+        if consent_question:
+            self.clarify(consent_question)
+            return
+        if address:
+            self.say("Update your delivery address through your profile.")
+            return
+        if ai_quota:
+            self.say("Genie has a shared model usage limit. Menu and cart tools remain available.")
+            return
+        if needs_quota:
+            state.quota_request = (
+                redact(normalized) if FOOD_QUOTA.search(normalized) else "show my budget"
+            )
+            self.clarify("Do you mean your food budget or your AI usage allowance?")
+            await self.checkpoint()
+            return
+        if asks_budget:
+            default = self.cart["default_budget_paise"] / PAISE_PER_RUPEE
+            self.say(f"Your default food budget is ₹{default:,.2f} per order.")
+            return
+        if resumed_quota:
+            request = read_only_catalogue(normalized)
+            query = re.search(r"\b(?:show|find|list)\b.*", normalized)
+            if request is None and query:
+                request = read_only_catalogue(query[0])
+            if request is not None:
+                await self.catalogue_turn(bridge, request)
+            else:
+                self.clarify("Which meal should I look for within your food budget?")
+            return
+        if condition or state.unresolved_condition:
+            if mild_condition and not state.unresolved_condition:
+                self.clarify(
+                    "Which dish should I replace if the cart contains anything above 2/5 spice? "
+                    "Request a fresh checkout preview after reviewing the cart."
+                )
+                return
+            self.clarify(
+                "What restriction should apply before checkout?"
+                if state.unresolved_condition
+                else "Review the updated restrictions and request a fresh checkout preview."
+            )
             return
         if resume_request := state.allergen_request or state.budget_request:
             state.allergen_request = state.budget_request = None
@@ -1256,7 +1424,7 @@ class Runner:
         if interpretation.clarify:
             self.clarify("Please clarify what you’d like me to do.")
             return
-        if limits_only(normalized):
+        if limits_only(normalized) or ALLERGY_DECLARATION.fullmatch(normalized):
             self.say("I saved these limits for your next request.")
             return
         if interpretation.alternative:
@@ -1312,6 +1480,11 @@ class Runner:
             return
         if normalized == "actually, the other one":
             self.clarify("Which recommendation do you mean?")
+            return
+        if not question_form and (ordinal := ORDINAL_PORTIONS.fullmatch(normalized)):
+            await self.choose_ordinal(
+                bridge, "add", ORDINALS[ordinal[2]], quantity=portion_count(ordinal[1])
+            )
             return
         intent = intent_for(text)
         if intent.clarification:

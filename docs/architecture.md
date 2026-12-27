@@ -116,6 +116,8 @@ All endpoints under /api except /mcp and /healthz. JSON, stable snake_case; stri
 | POST /api/genie/conversations/{id}/approve | direct human approval for exact preview; stream results |
 | GET /api/genie/conversations | history |
 
+Genie card actions carry the conversation version from the displayed recommendations. The turn store checks it under the existing per-user lock before creating a turn. The agent then resolves the ordinal against the stored cards and applies the authenticated cart and profile checks through MCP. Conversation restrictions are saved before a clarification or recovery response, so refreshing the chat restores the same limits and only valid choices.
+
 HTTP auth errors 401/403; unknown/foreign resource 404; business rule conflict 409 or validation 422; rate limit 429. Return `{error:{code,message,details},trace_id}`. Never include foreign resource existence in error. REST web approve/confirm records one-time authorization, then server may place immediately in same request; if separate place endpoint exposed, require valid recorded consent, never allow raw preview alone to bypass web human gate. MCP-specific consent semantics in [MCP](mcp-contract.md).
 
 P02 uses the separate confirmation and placement operations in the [implemented REST contract](p02-api.md). `POST /api/cart/confirm` records the first approval and, when required, the distinct high-value approval. The order endpoint requires the recorded state. `GET /api/orders` and `GET /api/orders/{id}` materialize durable due transitions. Streaming order events are outside P02.

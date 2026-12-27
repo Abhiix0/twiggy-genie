@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 
@@ -51,10 +51,12 @@ class ConversationState(BaseModel):
     allergen_clarification: Literal["nuts", "label"] | None = None
     allergen_request: str | None = None
     localized_browse_request: str | None = None
-    unverified_ingredient: str | None = None
+    unverified_ingredients: list[str] = Field(default_factory=list)
     budget_clarification: str | None = None
     budget_request: str | None = None
     quota_request: str | None = None
+    unresolved_condition: bool = False
+    mild_checkout: bool = False
     pending: Pending | None = None
     approval_outcome: str | None = None
     last_order_id: UUID | None = None
@@ -68,6 +70,15 @@ class ConversationState(BaseModel):
     cuisine: Cuisine | None = None
     min_spice: int | None = None
     max_spice: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_ingredient_exclusion(cls, value: object) -> object:
+        if isinstance(value, dict) and isinstance(
+            legacy := value.get("unverified_ingredient"), str
+        ):
+            return {"unverified_ingredients": [legacy], **value}
+        return value
 
     def clear_selection(self) -> None:
         self.recommendations = []
@@ -85,6 +96,7 @@ class UserMessage(Input):
     request_id: UUID
     text: str = Field(min_length=1, max_length=2000, pattern=r"\S")
     source: Literal["text", "voice"] = "text"
+    expected_version: int | None = Field(default=None, strict=True, ge=0)
 
 
 class Approval(Input):
@@ -256,7 +268,14 @@ class Store:
             )
 
     def begin(
-        self, owner: UUID, identity: UUID, request_id: UUID, content: str, seconds: int
+        self,
+        owner: UUID,
+        identity: UUID,
+        request_id: UUID,
+        content: str,
+        seconds: int,
+        *,
+        expected_version: int | None = None,
     ) -> ActiveTurn:
         with Session(self.engine) as session, session.begin():
             session.scalar(select(User.id).where(User.id == owner).with_for_update())
@@ -270,6 +289,12 @@ class Store:
             if prior is not None:
                 raise DomainError(
                     409, "TURN_REPLAY", "This request already has a turn. Read history."
+                )
+            if expected_version is not None and conversation.version != expected_version:
+                raise DomainError(
+                    409,
+                    "CONVERSATION_VERSION_CONFLICT",
+                    "The choices changed. Review the latest conversation.",
                 )
             now = datetime.now(UTC)
             session.execute(

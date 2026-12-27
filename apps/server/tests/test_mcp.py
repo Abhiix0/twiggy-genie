@@ -11,6 +11,7 @@ import httpx2
 import pytest
 from conftest import TEST_PROJECT, FixtureSigner
 from fastapi import FastAPI
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from live_http import live_server
 from mcp import Client, types
 from mcp.shared.exceptions import MCPError, RequestTimeoutError
@@ -65,7 +66,7 @@ def code(result: types.CallToolResult) -> str:
 
 @pytest.mark.parametrize("mode", ["legacy", "modern"])
 def test_mandatory_evaluator_workflow(
-    server: FastAPI, db: Engine, mode: Literal["legacy", "modern"]
+    server: FastAPI, db: Engine, clock: ManualClock, mode: Literal["legacy", "modern"]
 ) -> None:
     async def run() -> None:
         async with live_server(server) as origin, httpx2.AsyncClient(base_url=origin) as http:
@@ -96,6 +97,9 @@ def test_mandatory_evaluator_workflow(
                 block = result.content[0]
                 assert isinstance(block, types.TextContent)
                 assert json.loads(block.text) == result.structured_content
+                Draft202012Validator(listed["search_restaurants"].output_schema).validate(
+                    result.structured_content
+                )
                 matches = success(result)
                 option = matches["items"][0]
                 assert matches["limit"] == 1 and matches["has_more"] and option["is_open"]
@@ -139,11 +143,45 @@ def test_mandatory_evaluator_workflow(
                         success(await client.call_tool("cancel_order", order_arg))["status"]
                         == "CANCELLED"
                     )
-                    assert code(await client.call_tool("place_order", args)) == "CONFIRMATION_USED"
+                    replay = await client.call_tool("place_order", args)
+                    assert code(replay) == "CONFIRMATION_USED"
+                    validator = Draft202012Validator(listed["place_order"].output_schema)
+                    validator.validate(replay.structured_content)
+                    assert not validator.is_valid({"ok": True, "trace_id": "x", "data": {}})
+                    assert not validator.is_valid({"ok": False, "trace_id": "x", "error": {}})
                 final = order_state(db, owner)
                 assert len(final.orders) == len(final.lines) == 1
                 assert len(final.events) == 2 and not final.basket[2]
                 assert not order_state(db, outsider).orders
+                success(await client.call_tool("add_to_cart", {"dish_id": item["dish_id"]}))
+                fresh = success(await client.call_tool("preview_order", {}))
+                delivery = success(
+                    await client.call_tool(
+                        "place_order", {"confirmation_id": fresh["confirmation_id"]}
+                    )
+                )
+                assert delivery["status"] == "PLACED"
+                delivery_target = {"order_id": delivery["order_id"]}
+                active = next(
+                    row
+                    for row in order_state(db, owner).orders
+                    if str(row.id) == delivery["order_id"]
+                )
+                for expected, deadline in (
+                    ("ACCEPTED", active.accepted_due_at),
+                    ("PREPARING", active.preparing_due_at),
+                    ("OUT_FOR_DELIVERY", active.dispatch_due_at),
+                    ("DELIVERED", active.delivered_due_at),
+                ):
+                    clock.now = deadline
+                    assert (
+                        success(await client.call_tool("track_order", delivery_target))["status"]
+                        == expected
+                    )
+                await reject(
+                    db, owner, client, "cancel_order", delivery_target, "ORDER_NOT_CANCELLABLE"
+                )
+                assert len(order_state(db, owner).events) == 7
                 content_type = "text/event-stream" if mode == "legacy" else "application/json"
                 assert any(mime.startswith(content_type) for status, mime in wire if status == 200)
 
@@ -229,7 +267,69 @@ async def reject(
     assert order_state(db, owner) == before
 
 
-def test_cart_restrictions_and_edits(server: FastAPI, db: Engine) -> None:
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
+def test_exact_checkout_threshold_with_and_without_default_overage(
+    server: FastAPI, db: Engine, mode: Literal["legacy", "modern"]
+) -> None:
+    async def run() -> None:
+        async with live_server(server) as origin, httpx2.AsyncClient(base_url=origin) as http:
+            for total, first, second in (
+                (1999, ("D0151", 12), ("D0154", 1)),
+                (2000, ("D0151", 11), ("D0157", 2)),
+                (2001, ("D0001", 5), ("D0004", 1)),
+            ):
+                for overage in (False, True):
+                    token = await mint(http, budget=total - int(overage))
+                    owner, _ = owner_token(db, token)
+                    async with connect(f"{origin}/mcp", token, mode=mode) as sdk:
+                        for dish_id, quantity in (first, second):
+                            success(
+                                await sdk.call_tool(
+                                    "add_to_cart",
+                                    {"dish_id": dish_id, "quantity": quantity, "max_total": total},
+                                )
+                            )
+                        quote = success(await sdk.call_tool("preview_order", {}))
+                        high_value = total > 2000
+                        assert quote["total_paise"] == total * 100
+                        assert quote["requires_budget_override"] is overage
+                        assert quote["requires_high_value_confirmation"] is high_value
+                        args = {"confirmation_id": quote["confirmation_id"]}
+                        if overage:
+                            await reject(
+                                db, owner, sdk, "place_order", args, "BUDGET_APPROVAL_REQUIRED"
+                            )
+                            args["approve_budget_override"] = True
+                        if high_value:
+                            await reject(
+                                db,
+                                owner,
+                                sdk,
+                                "place_order",
+                                {**args, "approve_high_value": True},
+                                "HIGH_VALUE_APPROVAL_REQUIRED",
+                            )
+                            assert (
+                                code(await sdk.call_tool("place_order", args))
+                                == "HIGH_VALUE_APPROVAL_REQUIRED"
+                            )
+                            assert not order_state(db, owner).orders
+                            args["approve_high_value"] = True
+                        assert (
+                            success(await sdk.call_tool("place_order", args))["total_paise"]
+                            == total * 100
+                        )
+                        committed = order_state(db, owner)
+                        assert len(committed.orders) == len(committed.events) == 1
+                        assert len(committed.lines) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
+def test_cart_restrictions_and_edits(
+    server: FastAPI, db: Engine, mode: Literal["legacy", "modern"]
+) -> None:
     async def run() -> None:
         safe = dish(db, where=lambda d, _: d.veg_type == "veg" and "peanut" not in d.allergens)
         peer = dish(
@@ -258,7 +358,7 @@ def test_cart_restrictions_and_edits(server: FastAPI, db: Engine) -> None:
             url = f"{origin}/mcp"
             token = await mint(http)
             owner, _ = owner_token(db, token)
-            async with connect(url, token) as client:
+            async with connect(url, token, mode=mode) as client:
                 for invalid, expected in (
                     ({"dish_id": meat.id}, "DIET_VIOLATION"),
                     ({"dish_id": peanut.id}, "ALLERGEN_CONFLICT"),
@@ -341,7 +441,7 @@ def test_cart_restrictions_and_edits(server: FastAPI, db: Engine) -> None:
             for diet, blocked in (("jain", non_jain), ("eggetarian", meat)):
                 constrained = await mint(http, diet=diet, allergens=[])
                 restricted_owner, _ = owner_token(db, constrained)
-                async with connect(url, constrained) as client:
+                async with connect(url, constrained, mode=mode) as client:
                     await reject(
                         db,
                         restricted_owner,
@@ -354,8 +454,9 @@ def test_cart_restrictions_and_edits(server: FastAPI, db: Engine) -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
 def test_checkout_boundaries_and_concurrent_placement(
-    server: FastAPI, db: Engine, clock: ManualClock
+    server: FastAPI, db: Engine, clock: ManualClock, mode: Literal["legacy", "modern"]
 ) -> None:
     async def run() -> None:
         chosen = dish(db, where=lambda d, _: d.veg_type == "veg" and "peanut" not in d.allergens)
@@ -364,7 +465,10 @@ def test_checkout_boundaries_and_concurrent_placement(
             owner, _ = owner_token(db, token)
             auth = headers(token)
             url = f"{origin}/mcp"
-            async with connect(url, token) as client, connect(url, token) as parallel:
+            async with (
+                connect(url, token, mode=mode) as client,
+                connect(url, token, mode=mode) as parallel,
+            ):
                 await reject(db, owner, client, "place_order", {}, "VALIDATION_ERROR")
                 await reject(
                     db,
@@ -530,7 +634,10 @@ def test_human_and_scoped_tokens(server: FastAPI, db: Engine, signer: FixtureSig
     asyncio.run(run())
 
 
-def test_all_injected_descriptions_are_absent(server: FastAPI, db: Engine) -> None:
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
+def test_all_injected_descriptions_are_absent(
+    server: FastAPI, db: Engine, mode: Literal["legacy", "modern"]
+) -> None:
     async def run() -> None:
         ids = ["R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"]
         with Session(db) as session:
@@ -542,7 +649,7 @@ def test_all_injected_descriptions_are_absent(server: FastAPI, db: Engine) -> No
                 token = tokens[restaurant.city]
                 owner, _ = owner_token(db, token)
                 before = order_state(db, owner)
-                async with connect(f"{origin}/mcp", token) as client:
+                async with connect(f"{origin}/mcp", token, mode=mode) as client:
                     result = await client.call_tool("get_menu", {"restaurant_id": restaurant.id})
                     data = success(result)["restaurant"]
                     assert data["is_open"] == restaurant.is_open and "description" not in data

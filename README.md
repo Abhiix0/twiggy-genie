@@ -2,6 +2,16 @@
 
 Twiggy Genie is an AccioJob India AI Open Round 2 build for simulated food ordering. The P05 web application supports account setup, catalogue discovery, menus, carts, streamed Genie conversations, checkout, order tracking, and MCP connection setup.
 
+## Judge entry points
+
+[Frontend](https://twiggy-genie-rho-ecru.vercel.app) · [Backend readiness](https://twiggy-genie-api-ua19.onrender.com/api/ready) · [Exact MCP endpoint](https://twiggy-genie-api-ua19.onrender.com/mcp) · [Local setup](#run-locally) · [Three-minute walkthrough and P08.8 verification](docs/p088-report.md)
+
+Connect a Streamable HTTP client to the exact `/mcp` path. Issue a disposable evaluator bearer with `POST /api/eval/token` using the desired city, diet, allergens and budget, then pass it as `Authorization: Bearer <token>`. Keep the bearer and checkout confirmations off screen. The catalogue and ordering API expose 14 typed MCP tools. Both SDK protocol modes share the same ownership and checkout rules. [Tool and consent contracts](docs/mcp-contract.md)
+
+For a strict-client demo, use MCP Inspector 2.13.0 with Streamable HTTP and the same authorization header. List the tools, preview a cart, then demonstrate a structured rejection using a consumed confirmation from an explicitly approved simulated checkout. [P08.8 local rehearsal](docs/p088-report.md)
+
+The original 40-intent deterministic evaluator distinguishes 29 strict successes from 11 safely unavailable requests. The historical live evaluation recorded 17/40 strict successes, with 25 valid model-backed cases. Read the release report for the candidate's exact verification and hosted status before using it for submission.
+
 Start with the [P05 web setup and acceptance walkthrough](docs/p05-web.md), [P05 phase report](docs/p05-report.md), and [architecture](ARCHITECTURE.md). The [Genie API](docs/genie-api.md) and [MCP client walkthrough](docs/p03-mcp.md) also work independently of the web UI.
 
 P06.5 adds canonical catalogue imagery and consent-based delivery location, and refines the existing responsive layouts and budget warnings. See the [P06.5 acceptance checklist and verification](docs/p065-report.md) and [catalogue asset guide](apps/web/public/README-ASSETS.md).
@@ -46,6 +56,8 @@ The final P08.4 code reran all 40 original intents with the unchanged scorer. It
 P08.5 preserved **29/40 strict fixture passes** and 11 safe-unavailable outcomes, with zero observed violations and unauthorized orders. The final run averaged 2.375 MCP calls and 0.892 seconds per case. P08.5 made zero live model calls. [P08.5 evaluation and bonus evidence](docs/p085-report.md#original-evaluation)
 
 P08.6 corrects the independent P08.5 audit findings and preserves all 40 fixture outcomes by case ID. The original evaluator and historical live evidence remain available. [P08.6 release evidence](docs/p086-report.md) · [Persistent-guard rehearsal](docs/p086-acceptance-matrix.md) · [Judge walkthrough](docs/p085-demo-walkthrough.md)
+
+P08.7 separates approval questions from consent, persists restrictions before clarification, version-checks Genie card actions, and fixes meal query validation and ranked pagination. The [local release report](docs/p087-report.md) records the independent audit rerun, the unchanged evaluation outcomes, and the hosted gates. [Ordering rehearsal](docs/p087-acceptance-matrix.md)
 
 ## Run locally
 

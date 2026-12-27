@@ -56,7 +56,11 @@ When a mutation loses its response, Genie does not repeat it. On the next turn i
 
 ## SSE events
 
-`recommendations` emits the ordered cards and `portions` together. History restores that same sequence while its cart and profile versions remain current. An unseen or obsolete ordinal asks for clarification. An explicit order ID in a cancellation must be valid before the commerce mutation is called. Contextual cancellation requires one owned active candidate.
+`recommendations` emits the ordered cards and `portions` together. History restores that same sequence while its cart and profile versions remain current. An unseen or obsolete ordinal asks for clarification. A card button sends its ordinal with the `expected_version` from conversation history. If another turn changed that version, `/messages` responds with `409 CONVERSATION_VERSION_CONFLICT` and creates no turn. Text and voice clients can omit this field. An explicit order ID in a cancellation must be valid before the commerce mutation is called. Contextual cancellation requires one owned active candidate.
+
+Question punctuation and natural question wording survive language interpretation for approval and cancellation. A conditional reply can tighten the conversation's food limits but cannot approve the quote. Genie saves recognized restrictions before asking about food versus AI quota, displaying address instructions, or recovering an interrupted turn. A resumed quota search is read-only. The catalogue cannot verify arbitrary ingredient exclusions. An unresolved exclusion stays active until it is resolved or explicitly reset, including when a different exclusion has already been resolved.
+
+A conditional request for mild food requires a new preview and checks the cart against the catalogue's spice score of 2/5 or lower before approval. Mixed conditions remain blocked while any clause is unresolved. A per-person price with a stated party size sets a total budget for that party. A quantity attached to a recommendation ordinal uses the current visible recommendation and still goes through the versioned cart edit.
 
 | Event | Payload |
 |---|---|

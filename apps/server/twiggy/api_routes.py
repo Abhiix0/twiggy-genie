@@ -4,7 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
-from pydantic import ValidationError
+from pydantic import BeforeValidator, Field, ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 from starlette.requests import ClientDisconnect
@@ -50,8 +50,10 @@ from twiggy.schemas import (
     Page,
     ProfilePatch,
     ProfileView,
+    Quantity,
     ReplaceItem,
     RestaurantView,
+    Rupees,
     SetItem,
 )
 
@@ -230,13 +232,33 @@ def order_history(
     return list_orders(session, owner.user_id, filters, clock=clock)
 
 
+def query_integer(value: object) -> object:
+    if isinstance(value, str):
+        if len(value) > 10 or not value.isascii() or not value.isdecimal():
+            raise ValueError("Expected an unsigned integer")
+        return int(value)
+    return value
+
+
+class MealQuery(PickFilters):
+    max_price: Annotated[Rupees, BeforeValidator(query_integer)] | None = None
+    max_total: Annotated[Rupees, BeforeValidator(query_integer)] | None = None
+    portions: Annotated[Quantity, BeforeValidator(query_integer)] = 1
+    limit: Annotated[int, Field(strict=True, ge=1, le=6), BeforeValidator(query_integer)] = 6
+    offset: Annotated[int, Field(strict=True, ge=0, le=100_000), BeforeValidator(query_integer)] = 0
+
+
 @router.get("/meal-recommendations")
 def meal_recommendations(
+    request: Request,
     session: Database,
     owner: Owner,
     clock: CheckoutClock,
-    filters: Annotated[PickFilters, Query()],
+    filters: Annotated[MealQuery, Query()],
 ) -> MealPicks:
+    for field in MealQuery.model_fields.keys() - {"exclude_allergens"}:
+        if len(request.query_params.getlist(field)) > 1:
+            raise DomainError(422, "VALIDATION_ERROR", "Request validation failed.")
     return recommend(session, owner.user_id, filters, clock=clock)
 
 

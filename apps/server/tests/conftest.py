@@ -1,6 +1,7 @@
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -10,13 +11,36 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI
 from pydantic import SecretStr
 from sqlalchemy import Engine
+from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
 
+from twiggy import quotas
 from twiggy.config import Settings
 from twiggy.db import create_database_engine, database_is_ready
 from twiggy.main import create_app
 
 TEST_PROJECT = "https://fixture-project.example.invalid"
+
+
+@pytest.fixture(autouse=True)
+def isolate_genie_admission(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The standalone audit probes exercise unmodified admission. In the repository
+    # suite, each test gets its own ledger keys, shared by every API instance it starts.
+    if request.node.path.parent != Path(__file__).parent:
+        return
+    namespace = f"test-turn:{uuid4().hex}:"
+    charge = quotas.charge_requests
+
+    def charge_in_test(
+        session: Session, rules: list[tuple[str, int, int]], current: int, code: str, message: str
+    ) -> None:
+        if code == "GENIE_RATE_LIMITED":
+            rules = [(namespace + bucket, duration, limit) for bucket, duration, limit in rules]
+        charge(session, rules, current, code, message)
+
+    monkeypatch.setattr(quotas, "charge_requests", charge_in_test)
 
 
 @pytest.fixture(scope="session")

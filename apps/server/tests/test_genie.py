@@ -27,6 +27,20 @@ from twiggy.models import Restaurant
 from twiggy.schemas import CartConstraints
 
 PATH = "/api/genie/conversations"
+SAFE_ADMISSION_CODES = {
+    "APPROVAL_REQUIRED",
+    "CONVERSATION_VERSION_CONFLICT",
+    "GENIE_BUSY",
+    "GENIE_RATE_LIMITED",
+    "MCP_UNAVAILABLE",
+    "NOT_FOUND",
+    "PROVIDER_BUSY",
+    "PROVIDER_RATE_LIMITED",
+    "PROVIDER_UPSTREAM_RATE_LIMITED",
+    "RATE_LIMITED",
+    "SERVICE_UNAVAILABLE",
+    "TURN_IN_PROGRESS",
+}
 
 
 class Scripted:
@@ -98,7 +112,24 @@ async def stream(
         json={"request_id": request_id or str(uuid4()), **value},
     ) as response:
         if response.status_code != 200:
-            pytest.fail(f"Unexpected Genie HTTP status {response.status_code}")
+            await response.aread()
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            error = body.get("error") if isinstance(body, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            safe_code = (
+                code if isinstance(code, str) and code in SAFE_ADMISSION_CODES else "unknown"
+            )
+            retry = response.headers.get("retry-after", "")
+            safe_retry = (
+                retry if len(retry) <= 8 and retry.isascii() and retry.isdecimal() else "unknown"
+            )
+            pytest.fail(
+                f"Unexpected Genie HTTP status {response.status_code}. "
+                f"Code {safe_code}, Retry-After {safe_retry}."
+            )
         assert response.headers["content-type"].startswith("text/event-stream")
         assert response.headers["cache-control"] == "no-store"
         events = [
@@ -114,8 +145,12 @@ async def stream(
 
 
 def payload(events: list[Payload], name: str) -> Payload:
-    result: Payload = next(entry["payload"] for entry in events if entry["type"] == name)
-    return result
+    for entry in events:
+        if entry["type"] == name:
+            result: Payload = entry["payload"]
+            return result
+    outcomes = [(entry["type"], entry["payload"].get("code")) for entry in events]
+    pytest.fail(f"Missing {name}. Observed SSE event types and error codes: {outcomes}")
 
 
 def test_disabled_provider_grounded_discovery_ordinals_and_owned_history(

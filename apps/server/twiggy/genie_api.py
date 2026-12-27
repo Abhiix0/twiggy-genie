@@ -99,6 +99,7 @@ async def start(
     approval: Approval | None,
     *,
     voice: bool = False,
+    expected_version: int | None = None,
 ) -> StreamingResponse:
     runtime: Runtime = request.app.state.genie
     if runtime.capacity.locked():
@@ -121,6 +122,7 @@ async def start(
             request_id,
             text,
             runtime.settings.genie_turn_seconds,
+            expected_version=expected_version,
         )
         bearer = request.headers["authorization"].partition(" ")[2]
     except BaseException:
@@ -201,6 +203,7 @@ async def message(
         redact(data.text),
         None,
         voice=data.source == "voice",
+        expected_version=data.expected_version,
     )
 
 

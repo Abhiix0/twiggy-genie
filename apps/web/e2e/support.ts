@@ -7,6 +7,7 @@ export async function onboard(page: Page, options: { budget?: number; city?: str
   await page.getByLabel("Email address").fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Create account" }).click();
+  await page.waitForURL(/\/onboarding(?:[?#]|$)/);
   await expect(page.getByRole("heading", { name: "Set up your food plan" })).toBeVisible();
   await page.getByLabel("Delivery city").selectOption(options.city ?? "Bengaluru");
   await page.getByLabel("Diet", { exact: true }).selectOption("veg");
@@ -38,10 +39,26 @@ export async function send(page: Page, text: string) {
   await page.getByRole("button", { name: "Send message" }).click();
 }
 
+// The assertion clock should start after the streamed reply, not after the click.
+// Preserve the ordinary send helper for tests that intentionally interrupt a stream.
+export async function sendAndWaitForReply(page: Page, message: string) {
+  const [reply] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/messages"),
+    ),
+    send(page, message),
+  ]);
+  expect(reply.ok()).toBe(true);
+  // The SSE reader can release its network stream after the done event.
+  // The composer is restored only once the app has reconciled the turn.
+  await page.getByRole("button", { name: "Send message" }).waitFor({ state: "visible" });
+}
+
 export async function screenshot(page: Page, name: string) {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const dismiss = page.getByRole("button", { name: "Dismiss notification" });
-  if (await dismiss.isVisible() && !(await page.getByRole("dialog").count())) await dismiss.click();
+  // A toast can auto-dismiss between an isVisible check and a click.
+  if (!(await page.getByRole("dialog").count())) await dismiss.waitFor({ state: "hidden" });
   const folder = process.env.TWIGGY_BROWSER_SCREENSHOTS ?? "../../.local/p05-screens";
   await page.screenshot({ path: folder + "/" + name + ".png", animations: "disabled" });
 }

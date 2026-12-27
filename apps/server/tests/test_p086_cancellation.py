@@ -48,9 +48,16 @@ def test_questions_and_voice_require_the_owned_cancel_control(
 
             first = await next_order()
             before = order_state(db, owner)
-            question = await stream(http, token, room, "Cancel my order?")
-            assert payload(question, "clarification_required")
-            assert order_state(db, owner) == before
+            for text in (
+                "Cancel my order?",
+                "cancel my order?!",
+                "Order cancel kar do?!",
+                "Order cancel kar do！？",
+                "Should I cancel my order",
+            ):
+                question = await stream(http, token, room, text)
+                assert payload(question, "clarification_required")
+                assert order_state(db, owner) == before
             assert "Cancel order" in await speak("Cancel my order?")
             assert order_state(db, owner) == before
             assert first in await speak("Order cancel kar do")

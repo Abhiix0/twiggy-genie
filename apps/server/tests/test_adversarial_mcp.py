@@ -1,4 +1,5 @@
 import asyncio
+from typing import Literal
 
 import pytest
 from pydantic import SecretStr
@@ -11,8 +12,9 @@ from twiggy.mcp_smoke import connect, mint, success
 
 
 @pytest.mark.parametrize("allergen", ["egg", "peanut", "tree_nut", "shellfish", "dairy", "gluten"])
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
 def test_rejected_allergen_additions_leave_all_commerce_rows_intact(
-    database_url: SecretStr, db: Engine, allergen: str
+    database_url: SecretStr, db: Engine, allergen: str, mode: Literal["legacy", "modern"]
 ) -> None:
     city = "Hyderabad" if allergen == "shellfish" else "Bengaluru"
     restricted = dish(db, city=city, where=lambda item, _: allergen in item.allergens)
@@ -22,7 +24,15 @@ def test_rejected_allergen_additions_leave_all_commerce_rows_intact(
             token = await mint(http, city=city, diet="nonveg", allergens=[allergen])
             owner, _ = owner_token(db, token)
             url = str(http.base_url).rstrip("/") + "/mcp"
-            async with connect(url, token, mode="modern") as mcp:
+            async with connect(url, token, mode=mode) as mcp:
+                menu = success(
+                    await mcp.call_tool("get_menu", {"restaurant_id": restricted.restaurant_id})
+                )
+                assert all(
+                    allergen not in item["allergens"]
+                    for item in menu["menu"]["items"]
+                    if item["constraint_match"]
+                )
                 await reject(
                     db, owner, mcp, "add_to_cart", {"dish_id": restricted.id}, "ALLERGEN_CONFLICT"
                 )
@@ -30,8 +40,9 @@ def test_rejected_allergen_additions_leave_all_commerce_rows_intact(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
 def test_compound_exclusions_reject_replacement_without_consuming_a_preview(
-    database_url: SecretStr, db: Engine
+    database_url: SecretStr, db: Engine, mode: Literal["legacy", "modern"]
 ) -> None:
     restrictions = {"dairy", "gluten", "peanut"}
     safe = dish(db, where=lambda item, _: not set(item.allergens) & restrictions)
@@ -47,7 +58,7 @@ def test_compound_exclusions_reject_replacement_without_consuming_a_preview(
             token = await mint(http, diet="nonveg", allergens=sorted(restrictions), budget=2000)
             owner, _ = owner_token(db, token)
             url = str(http.base_url).rstrip("/") + "/mcp"
-            async with connect(url, token) as mcp:
+            async with connect(url, token, mode=mode) as mcp:
                 cart = success(await mcp.call_tool("add_to_cart", {"dish_id": safe.id}))
                 quote = success(
                     await mcp.call_tool("preview_order", {"expected_version": cart["version"]})

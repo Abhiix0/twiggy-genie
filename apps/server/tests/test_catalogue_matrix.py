@@ -1,6 +1,8 @@
 import asyncio
 from pathlib import Path
+from typing import Literal
 
+import pytest
 from pydantic import SecretStr
 from test_genie import server
 
@@ -9,7 +11,10 @@ from twiggy.mcp_smoke import connect, mint, success
 from twiggy.values import City, Cuisine
 
 
-def test_complete_catalogue_against_source_over_official_mcp(database_url: SecretStr) -> None:
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
+def test_complete_catalogue_against_source_over_official_mcp(
+    database_url: SecretStr, mode: Literal["legacy", "modern"]
+) -> None:
     oracle = Oracle(Path(__file__).resolve().parents[3] / "data" / "twiggy_genie_v1")
 
     async def verify() -> None:
@@ -18,7 +23,7 @@ def test_complete_catalogue_against_source_over_official_mcp(database_url: Secre
             target = str(http.base_url).rstrip("/") + "/mcp"
             for city in City:
                 token = await mint(http, city=city, diet="nonveg", allergens=[])
-                async with connect(target, token, mode="modern") as client:
+                async with connect(target, token, mode=mode) as client:
                     for cuisine in Cuisine:
                         for filtered in (False, True):
                             filters = (

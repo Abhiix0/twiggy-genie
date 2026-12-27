@@ -87,7 +87,7 @@ export function Dietary({ dish }: { dish: Pick<Dish, "veg_type" | "jain_friendly
   </div>;
 }
 
-export function AddDish({ dish, constraints, disabled, quantity }: { dish: Pick<Dish, "available" | "constraint_match" | "name" | "dish_id">; constraints?: CartConstraints; disabled?: boolean; quantity?: number }) {
+export function AddDish({ dish, constraints, disabled, quantity, onAdd }: { dish: Pick<Dish, "available" | "constraint_match" | "name" | "dish_id">; constraints?: CartConstraints; disabled?: boolean; quantity?: number; onAdd?: () => void }) {
   const { mutateCart, notify, pending } = useSession();
   const [problem, setProblem] = useState("");
   const [conflict, setConflict] = useState(false);
@@ -110,7 +110,7 @@ export function AddDish({ dish, constraints, disabled, quantity }: { dish: Pick<
   };
   return <>
     <button className="button accent small" disabled={disabled || pending || !dish.available || dish.constraint_match === false}
-      aria-label={"Add " + dish.name} onClick={() => void add()}>
+      aria-label={"Add " + dish.name} onClick={onAdd ?? (() => void add())}>
       {dish.available && dish.constraint_match !== false ? <><Plus size={16} /> Add</> : "Unavailable"}
     </button>
     {!conflict && <Notice message={problem} />}
@@ -123,7 +123,7 @@ export function AddDish({ dish, constraints, disabled, quantity }: { dish: Pick<
   </>;
 }
 
-export function DishCard({ dish, restaurant, constraints, disabled, quantity }: { dish: Dish; restaurant?: string; constraints?: CartConstraints; disabled?: boolean; quantity?: number }) {
+export function DishCard({ dish, restaurant, constraints, disabled, quantity, onAdd }: { dish: Dish; restaurant?: string; constraints?: CartConstraints; disabled?: boolean; quantity?: number; onAdd?: () => void }) {
   return <article className="dish-card panel">
     <CatalogueImage src={dishImage(dish.dish_id)} alt={"Illustration of " + dish.name} />
     <div className="card-body">
@@ -131,7 +131,7 @@ export function DishCard({ dish, restaurant, constraints, disabled, quantity }: 
       <h3>{dish.name}</h3>
       <div className="facts"><span><Clock3 size={15} />{minutes(dish.eta_minutes)}</span><span><Star size={15} className="star" />{dish.rating.toFixed(1)}</span></div>
       <Dietary dish={dish} />
-      <div className="row between card-action"><strong>{inr(dish.price_paise)}</strong><AddDish dish={dish} constraints={constraints} disabled={disabled} quantity={quantity} /></div>
+      <div className="row between card-action"><strong>{inr(dish.price_paise)}</strong><AddDish dish={dish} constraints={constraints} disabled={disabled} quantity={quantity} onAdd={onAdd} /></div>
     </div>
   </article>;
 }

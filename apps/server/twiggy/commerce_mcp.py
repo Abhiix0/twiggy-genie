@@ -11,6 +11,7 @@ from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, StrictBool, ValidationError, computed_field
+from pydantic.json_schema import models_json_schema
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -179,12 +180,25 @@ def bind_tool[A: Input, R: BaseModel](
             )
         return tool_result(result_model(trace_id=trace_id, data=result))
 
+    # Inspector validates structuredContent even for isError results. Generate a
+    # single definitions table so nested references resolve for either variant.
+    schemas, definitions = models_json_schema(
+        [(result_model, "serialization"), (Failure, "serialization")]
+    )
     return Tool(
         types.Tool(
             name=name,
             description=description,
             input_schema=input_model.model_json_schema(),
-            output_schema=result_model.model_json_schema(mode="serialization"),
+            output_schema={
+                **definitions,
+                "type": "object",
+                "required": ["ok", "trace_id"],
+                "oneOf": [
+                    schemas[result_model, "serialization"],
+                    schemas[Failure, "serialization"],
+                ],
+            },
             annotations=types.ToolAnnotations(
                 read_only_hint=read_only,
                 destructive_hint=destructive,

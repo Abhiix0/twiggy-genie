@@ -45,13 +45,15 @@ MEAL_WORDS: dict[MealPeriod, tuple[str, ...]] = {
 
 class PickFilters(CatalogueFilters):
     period: MealPeriod | None = None
+    max_price: Rupees | None = None
     max_total: Rupees | None = None
     dish_query: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
         | None
     ) = None
     portions: Quantity = 1
-    limit: int = Field(6, ge=1, le=6)
+    limit: int = Field(6, strict=True, ge=1, le=6)
+    offset: int = Field(0, strict=True, ge=0, le=100_000)
 
 
 class MealPick(DishView):
@@ -157,16 +159,15 @@ def recommend(session: Session, user_id: UUID, filters: PickFilters, *, clock: C
         (pair for pair in dishes if frequency[pair[0].dish_id]),
         key=lambda pair: (-frequency[pair[0].dish_id], -pair[0].rating, pair[0].dish_id),
     )[:4]
-    picks = []
+    distinct = []
     seen_names: set[str] = set()
     for pair in ranked:
         name = pair[0].name.split(" (")[0].casefold()
         if name in seen_names:
             continue
         seen_names.add(name)
-        picks.append(pair)
-        if len(picks) >= filters.limit:
-            break
+        distinct.append(pair)
+    picks = distinct[filters.offset : filters.offset + filters.limit]
 
     def project(pair: tuple[DishView, str]) -> MealPick:
         dish, restaurant = pair
