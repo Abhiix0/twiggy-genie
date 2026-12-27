@@ -95,6 +95,7 @@ class UserMessage(Input):
     request_id: UUID
     text: str = Field(min_length=1, max_length=2000, pattern=r"\S")
     source: Literal["text", "voice"] = "text"
+    expected_version: int | None = Field(default=None, strict=True, ge=0)
 
 
 class Approval(Input):
@@ -266,7 +267,14 @@ class Store:
             )
 
     def begin(
-        self, owner: UUID, identity: UUID, request_id: UUID, content: str, seconds: int
+        self,
+        owner: UUID,
+        identity: UUID,
+        request_id: UUID,
+        content: str,
+        seconds: int,
+        *,
+        expected_version: int | None = None,
     ) -> ActiveTurn:
         with Session(self.engine) as session, session.begin():
             session.scalar(select(User.id).where(User.id == owner).with_for_update())
@@ -280,6 +288,12 @@ class Store:
             if prior is not None:
                 raise DomainError(
                     409, "TURN_REPLAY", "This request already has a turn. Read history."
+                )
+            if expected_version is not None and conversation.version != expected_version:
+                raise DomainError(
+                    409,
+                    "CONVERSATION_VERSION_CONFLICT",
+                    "The choices changed. Review the latest conversation.",
                 )
             now = datetime.now(UTC)
             session.execute(

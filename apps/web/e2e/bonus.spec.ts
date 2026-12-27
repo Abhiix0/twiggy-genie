@@ -217,3 +217,70 @@ test("Hyderabad demo doubles an affordable visible choice and needs a visible ca
   await expect(tracking.getByRole("status")).toContainText("Cancelled");
   expect((await orders()).items[0].status).toBe("CANCELLED");
 });
+
+for (const width of [390, 1440]) {
+  test(`Genie clears stale choices and requires fresh consent at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 940 });
+    await onboard(page, {
+      city: "Hyderabad", budget: 1000,
+      beforeSave: async () => { await page.getByRole("checkbox", { name: "Peanuts" }).uncheck(); },
+    });
+    await page.goto("/genie");
+    const cards = page.locator("li[data-dish-id]");
+    const cart = async () => (await page.request.get("/api/commerce/cart")).json();
+    const orders = async () => (await page.request.get("/api/commerce/orders")).json();
+    const quote = page.getByRole("region", { name: "Genie checkout approval" });
+    const search = "Show me biryani restaurants";
+    await send(page, search);
+    await expect(cards.nth(2)).toBeVisible();
+    const stale = await page.context().newPage();
+    await stale.goto("/genie");
+    const staleAdd = stale.locator("li[data-dish-id]").nth(2).getByRole("button", { name: /^Add / });
+    await expect(staleAdd).toBeEnabled();
+    const empty = await cart();
+    await send(page, "No dairy, keep it under ₹200 within my current quota");
+    await expect(page.getByText("Do you mean your food budget or your AI usage allowance?", { exact: true })).toBeVisible();
+    await expect(cards).toHaveCount(0);
+    await staleAdd.click();
+    await expect(stale.getByRole("alert").filter({ hasText: /choices changed/i })).toBeVisible();
+    expect(await cart()).toEqual(empty);
+    await stale.close();
+    await page.reload();
+    await send(page, "Add the third one");
+    await expect(page.getByText(/which.*(?:dish|item)|displayed (?:dish|choice)|recommendation/i).last()).toBeVisible();
+    expect(await cart()).toEqual(empty);
+    expect((await orders()).total_count).toBe(0);
+
+    await page.getByRole("button", { name: "New chat" }).click();
+    await send(page, search);
+    await expect(cards.nth(2)).toBeVisible();
+    await send(page, "Add the third one");
+    await expect.poll(async () => (await cart()).items.length).toBe(1);
+    await send(page, "Checkout");
+    await expect(quote).toBeVisible();
+    await send(page, "Haan agar dairy nahi hai");
+    await expect(quote).toHaveCount(0);
+    await send(page, "Checkout");
+    await expect(page.getByRole("alert").filter({ hasText: /dairy/i })).toBeVisible();
+    expect((await orders()).total_count).toBe(0);
+
+    await send(page, "Clear my cart");
+    await expect.poll(async () => (await cart()).items.length).toBe(0);
+    await send(page, search);
+    await expect(cards.first()).toBeVisible();
+    await cards.first().getByRole("button", { name: /^Add / }).click();
+    await expect.poll(async () => (await cart()).items.length).toBe(1);
+    await send(page, "Checkout");
+    await expect(quote).toBeVisible();
+    await send(page, "Haan, order kar do?!");
+    await expect(quote).toBeVisible();
+    await expect(page.getByText(/displayed checkout action/i)).toBeVisible();
+    expect((await orders()).total_count).toBe(0);
+    await quote.getByRole("button", { name: "Approve this quote" }).click();
+    const tracking = page.getByRole("region", { name: "Live order tracking" });
+    await expect(tracking).toBeVisible();
+    await send(page, "Order cancel kar do?!");
+    await expect(page.getByText(/would you like to cancel/i)).toBeVisible();
+    expect((await orders()).items[0].status).not.toBe("CANCELLED");
+  });
+}
