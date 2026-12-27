@@ -30,7 +30,7 @@ curl -sS -X POST "$BASE/api/eval/token" \
 Human integration token endpoints require the signed Supabase bearer. `POST /api/mcp/tokens` returns 201 with `token_id` (UUID), `token` (shown once), and `expires_at` (UTC). The issued token expires in 30 days and works only at `/mcp` as the same human principal. `DELETE /api/mcp/tokens/{id}` revokes an active owned integration token and returns 204. Missing, foreign, and already-revoked IDs return 404. Set up a profile through the existing human REST routes before using commerce.
 
 ## 3. Schema conventions
-All inputs strict Pydantic models with extra fields forbidden; JSON Schema in tools/list and structured output schema advertised where SDK supports. No arbitrary expressions. Use model constraints, enum values, explicit examples and bounded strings. Typed result envelope:
+All inputs use strict Pydantic models and forbid extra fields. The tool list advertises a JSON Schema for each input and a root object schema for each output. The output schema validates success and failure independently and shares their definitions at the root. Typed result envelope:
 ```json
 {"ok":true,"data":{},"trace_id":"uuid"}
 ```
