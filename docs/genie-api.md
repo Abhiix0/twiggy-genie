@@ -17,6 +17,8 @@ The SSE event envelope carries `type`, `seq`, `trace_id`, `turn_id`, `conversati
 
 ## Runtime
 
+Named searches with supported diet, allergen, price, ETA and spice clauses can use authenticated `view_cart` and `search_restaurants` directly. A read-only request keeps the cart unchanged. Asking for two portions affects affordability and the displayed selection. Explicit selection and a separate checkout approval are still required. The unavailable-model message alone does not identify a deployment setting. Check the sanitized SSE error code.
+
 With explicit provider authorization, set `GENIE_PROVIDER_MODE=groq` and store `GROQ_API_KEY` only in the ignored local `.env` or server environment. The default model is `openai/gpt-oss-20b`. `GROQ_MODEL=openai/gpt-oss-120b` selects the fallback on the same adapter. Genie uses Groq chat completions with local tool calling and hidden reasoning output. The synthetic probe sends two requests with a typed sample and receipt only. Use `python -m twiggy.genie_provider --confirmed-free` only with billing disabled or `--authorize-request-charge` after approving the cost. [Groq local tool calling](https://console.groq.com/docs/tool-use/local-tool-calling) · [Groq model specification](https://console.groq.com/docs/model/openai/gpt-oss-20b)
 
 The production launcher derives `GENIE_MCP_URL` from `PORT`, using `http://127.0.0.1:8000/mcp` when no port is supplied. Keep loopback in the MCP allowlist. The client forwards the verified request's bearer to that fixed server only. A single FastAPI process can serve streaming chat and loopback MCP concurrently because Genie closes authentication, conversation, quota and trace transactions before waiting on network I/O.
