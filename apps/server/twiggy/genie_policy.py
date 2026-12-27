@@ -206,7 +206,18 @@ LABEL = (
 )
 ALLERGEN_ITEM = re.compile(rf"(?:any\s+)?(?:listed\s+)?(?P<label>{LABEL})")
 ALLERGEN_SUFFIX = re.compile(rf"\b(?P<label>{LABEL})[- ](?:free|allergy)\b")
-EXCLUSION = re.compile(r"\b(?P<cue>no|without|avoid|exclude|allergic to|allergy to)\s+")
+EXCLUSION = re.compile(
+    r"\b(?P<cue>no|without|avoid|exclude|allergic to|allergy to|"
+    r"(?:cannot|can't|can not) (?:eat|have|consume|tolerate))\s+"
+)
+NEGATED_ALLERGY = re.compile(
+    rf"\bnot allergic to\s+{LABEL}|"
+    rf"\b(?:(?:don't|do not) have (?:an? )?|no (?:known )?){LABEL}\s+allerg(?:y|ies)\b"
+)
+ALLERGY_DECLARATION = re.compile(
+    rf"(?:i (?:have an? |am allergic to |(?:cannot|can't|can not) (?:eat|have|consume|tolerate) )|"
+    rf"no |without ){LABEL}(?: (?:allergy|please))?"
+)
 COORDINATION = re.compile(r"\s*(?:,\s*(?:and(?:/or)?\s+|or\s+)?|(?:\band(?:/or)?\b|\bor\b|&)\s*)")
 NON_LIST = re.compile(
     r"(?:more than|less than|later than|need|problem|thanks|thank you|preference|extra|"
@@ -231,6 +242,7 @@ def text_approval(text: str) -> Action | None:
 def read_allergen_exclusions(
     text: str, pending: Literal["nuts", "label"] | None
 ) -> tuple[set[Allergen], Literal["nuts", "label"] | None]:
+    text = NEGATED_ALLERGY.sub("", text)
     allergens: set[Allergen] = set()
     question: Literal["nuts", "label"] | None = None
     if pending == "nuts" and text in {"both", "both please", "exclude both", "avoid both"}:
@@ -553,7 +565,7 @@ def apply_text_constraints(state: ConversationState, text: str) -> str | None:
         state.allergen_clarification = None
         state.allergen_request = None
         state.localized_browse_request = None
-        state.unverified_ingredient = None
+        state.unverified_ingredients = []
         state.budget_clarification = None
         state.budget_request = None
         state.quota_request = None

@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 
@@ -51,7 +51,7 @@ class ConversationState(BaseModel):
     allergen_clarification: Literal["nuts", "label"] | None = None
     allergen_request: str | None = None
     localized_browse_request: str | None = None
-    unverified_ingredient: str | None = None
+    unverified_ingredients: list[str] = Field(default_factory=list)
     budget_clarification: str | None = None
     budget_request: str | None = None
     quota_request: str | None = None
@@ -69,6 +69,15 @@ class ConversationState(BaseModel):
     cuisine: Cuisine | None = None
     min_spice: int | None = None
     max_spice: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_ingredient_exclusion(cls, value: object) -> object:
+        if isinstance(value, dict) and isinstance(
+            legacy := value.get("unverified_ingredient"), str
+        ):
+            return {"unverified_ingredients": [legacy], **value}
+        return value
 
     def clear_selection(self) -> None:
         self.recommendations = []

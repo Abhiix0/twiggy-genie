@@ -24,6 +24,7 @@ from twiggy.genie_language import (
 )
 from twiggy.genie_mcp import CATALOGUE_TOOLS, EDITS, McpBridge, connect, validated_arguments
 from twiggy.genie_policy import (
+    ALLERGY_DECLARATION,
     COMMERCE_FEEDBACK,
     FOOD_BUDGET,
     FOOD_QUOTA,
@@ -1160,7 +1161,7 @@ class Runner:
                 )
                 return
             if action != "reject":
-                if state.unresolved_condition:
+                if state.unresolved_condition or state.unverified_ingredients:
                     self.clarify("What restriction should apply before checkout?")
                     return
                 check_quote(pending.display.quote.model_dump(mode="json"), state.constraints)
@@ -1217,20 +1218,24 @@ class Runner:
                 or exclusions
                 or clarification
             )
-        if interpretation.unverified_ingredient is not None:
-            state.unverified_ingredient = interpretation.unverified_ingredient
-        elif (
-            state.unverified_ingredient
-            and re.fullmatch(MEAT, state.unverified_ingredient)
-            and not interpretation.clarify
-            and re.search(r"(?<!non[- ])\b(?:veg|vegetarian|jain)\b", normalized)
+        state.unverified_ingredients = list(
+            dict.fromkeys((*state.unverified_ingredients, *interpretation.unverified_ingredients))
+        )
+        if not interpretation.clarify and re.search(
+            r"(?<!non[- ])\b(?:veg|vegetarian|jain)\b", normalized
         ):
-            state.unverified_ingredient = None
-        if state.unverified_ingredient and question is None:
+            state.unverified_ingredients = [
+                ingredient
+                for ingredient in state.unverified_ingredients
+                if not re.fullmatch(MEAT, ingredient)
+            ]
+        if state.unverified_ingredients and question is None:
             question = (
                 "The catalogue cannot verify individual ingredients. "
                 "Would you like vegetarian options instead?"
-                if re.fullmatch(MEAT, state.unverified_ingredient)
+                if all(
+                    re.fullmatch(MEAT, ingredient) for ingredient in state.unverified_ingredients
+                )
                 else "The catalogue cannot verify this ingredient exclusion. "
                 "Would you like to clear the request and choose a listed restriction?"
             )
@@ -1370,7 +1375,7 @@ class Runner:
         if interpretation.clarify:
             self.clarify("Please clarify what you’d like me to do.")
             return
-        if limits_only(normalized):
+        if limits_only(normalized) or ALLERGY_DECLARATION.fullmatch(normalized):
             self.say("I saved these limits for your next request.")
             return
         if interpretation.alternative:

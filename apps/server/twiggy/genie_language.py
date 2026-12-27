@@ -11,13 +11,13 @@ class LanguageTurn:
     browse: bool = False
     clarify: bool = False
     alternative: tuple[str, bool] | None = None
-    unverified_ingredient: str | None = None
+    unverified_ingredients: tuple[str, ...] = ()
 
 
 HINDI = re.compile(
     r"\b(?:bhai|mujhe|muje|chahiye|chaiye|dikhao|dikha do|dikhana|kar do|karo|karna|"
     r"nahi|nahin|nhi|nai|mat|haan|han|lekin|agar|wala|wali|wale|pichli|pichhli|"
-    r"khana|khaun|kuch|andar|zyada|sasta|sasti|jaldi|mera|meri|aur|dono|rupaye|bina)\b"
+    r"khana|khaun|kuch|andar|zyada|sasta|sasti|jaldi|mera|meri|aur|dono|rupaye|bina|se allergy)\b"
 )
 NO = r"(?:nahi|nahin|nhi|nai)"
 NUMBER = r"(?:[0-9]+|ek|do|teen|chaar|char|paanch|panch)"
@@ -70,6 +70,8 @@ EXCLUSION_WORDS = {
     "doodh": "dairy",
     "gluten": "gluten",
     "soy": "soy",
+    "soya": "soy",
+    "soybeans": "soy",
     "egg": "egg",
     "eggs": "egg",
     "anda": "egg",
@@ -78,6 +80,8 @@ EXCLUSION_WORDS = {
     "nut": "nuts",
     "tree nuts": "tree nuts",
     "tree nut": "tree nuts",
+    "tree_nut": "tree nuts",
+    "tree-nut": "tree nuts",
     "shellfish": "shellfish",
     "prawns": "shellfish",
 }
@@ -228,24 +232,28 @@ def interpret(raw: str) -> LanguageTurn:
     )
     text = re.sub(rf"\bbina\s+{ALLERGEN_LIST}\s+ke\b", exclude, text)
     text = re.sub(rf"{ALLERGEN_LIST}\s+ke\s+bina\b", exclude, text)
+    text = re.sub(rf"{ALLERGEN_LIST}\s+se\s+allergy\s+{NO}\s+hai\b", "", text)
+    text = re.sub(rf"{ALLERGEN_LIST}\s+se\s+allergy\s+hai\b", exclude, text)
     text = re.sub(rf"\b(?:without|exclude|avoid)\s+{ALLERGEN_LIST}", exclude, text)
     text = re.sub(rf"\b(?:spicy|teekha|tikha)\s+{NO}(?:\s+chahiye)?\b", "mild", text)
-    ingredient = re.search(
-        rf"\b({MEAT}|onion|garlic)[\s,]+(?:{NO}|mat dena)\b|"
-        rf"\b(?:without|no) ({MEAT}|onion|garlic)\b|"
+    ingredients: list[str] = []
+
+    def keep_unverified(match: re.Match[str]) -> str:
+        name = next(group for group in match.groups() if group)
+        if name in NON_INGREDIENT_NEGATIONS:
+            return match[0]
+        ingredients.append(name)
+        return " "
+
+    text = re.sub(
+        rf"\b(?:without|no) ({MEAT}|paneer|onion|garlic)\b|"
+        rf"\b([a-z][\w-]*)[\s,]+(?:{NO}|mat dena)\b|"
         r"\bbina ([\w-]+(?: [\w-]+){0,2}) ke\b|\b([\w-]+) ke bina\b",
+        keep_unverified,
         text,
     )
-    hypothetical = re.search(r"\b(?:agar|unless|only if|if)\b", text)
-    if not hypothetical and not re.match(r"\s*(?:haan|han)\b", text):
-        if ingredient:
-            name = next(group for group in ingredient.groups() if group)
-            normalized = text[: ingredient.start()] + text[ingredient.end() :]
-            return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=name)
-        negative = re.search(rf"\b([a-z][\w-]*)[\s,]+(?:{NO}|mat dena)\b", text)
-        if negative and negative[1] not in NON_INGREDIENT_NEGATIONS:
-            normalized = text[: negative.start()] + text[negative.end() :]
-            return LanguageTurn(normalized, True, clarify=True, unverified_ingredient=negative[1])
+    if ingredients:
+        return LanguageTurn(text, True, clarify=True, unverified_ingredients=tuple(ingredients))
     if uncertain_action or re.search(rf"\b(?:{NO}|mat)\b", text):
         return LanguageTurn(text, True, clarify=True)
 
