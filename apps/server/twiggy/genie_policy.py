@@ -61,7 +61,7 @@ CAP = re.compile(
     r"less than|(?:don’t|don't|do not) exceed)\s*[:=]?\s*(?:₹\s*|rs\.?\s*|inr\s*)?"
     r"|(?:₹\s*|\brs\.?\s*|\binr\s*))"
     r"(?P<amount>-?[0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)"
-    r"(?=\s|[!?;]|[,.](?![0-9])|$)(?!\s*(?:min(?:ute)?s?\b|hours?\b|%))",
+    r"(?=\s|[!?;]|[,.](?![0-9])|$)(?!\s*(?:min(?:ute)?s?\b|hours?\b|tokens?\b|%))",
     re.I,
 )
 ETA = re.compile(
@@ -121,6 +121,11 @@ FOOD_BUDGET = re.compile(
     r"(?:(?:current |default |remaining )?(?:food )?budget|current limit)\b"
 )
 FOOD_QUOTA = re.compile(r"\b(?:within|under) (?:my |the )?(?:current |remaining )?quota\b")
+MODEL_QUOTA = re.compile(
+    r"\b(?:ai|model|provider) (?:usage(?: allowance)?|quota|limit)\b"
+    r"(?:\s+(?:is|of|under|below|within|at most|no more than)\s+"
+    r"\d+(?:[,.]\d+)*(?:\s+(?:tokens?|requests?|calls?))?)?"
+)
 ANY_CUISINE = re.compile(r"\b(?:any cuisine|clear (?:my |the )?cuisine(?: filter)?)\b")
 CANCEL_ORDER = re.compile(r"(?:please )?cancel (?:my |the |this )?order(?:\s+(.+))?\??")
 TRACK_ORDER = re.compile(r"(?:please )?(?:track|where is) (?:my |the |this )?order(?:\s+(.+))?\??")

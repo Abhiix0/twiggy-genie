@@ -29,6 +29,7 @@ from twiggy.genie_policy import (
     FOOD_BUDGET,
     FOOD_QUOTA,
     LAST_ORDER,
+    MODEL_QUOTA,
     NAMED_ORDER,
     ORDER_HISTORY,
     ORDINAL_ACTION,
@@ -1189,6 +1190,7 @@ class Runner:
             elif normalized in {"ai", "ai quota", "ai usage", "ai usage allowance"}:
                 ai_quota = True
         address = re.search(address_request, normalized)
+        ai_quota = ai_quota or bool(MODEL_QUOTA.search(normalized))
         needs_quota = FOOD_QUOTA.search(normalized) or re.fullmatch(
             r"(?:show(?: me)? |what(?: is|'s) )?(?:my |the )?quota\??", normalized
         )
@@ -1197,7 +1199,7 @@ class Runner:
             normalized,
         )
         policy_text = normalized[: address.start()] if address else normalized
-        policy_text = FOOD_QUOTA.sub("", policy_text)
+        policy_text = MODEL_QUOTA.sub("", FOOD_QUOTA.sub("", policy_text))
         uses_budget = bool(FOOD_BUDGET.search(policy_text))
         policy_text = FOOD_BUDGET.sub("", policy_text)
         prior_constraints = state.constraints.model_copy(deep=True)
@@ -1209,7 +1211,7 @@ class Runner:
             normalized,
         )
         if condition:
-            limits = parse_limits(condition[1])
+            limits = parse_limits(MODEL_QUOTA.sub("", condition[1]))
             exclusions, clarification = read_allergen_exclusions(condition[1], None)
             state.unresolved_condition = not (
                 limits.total is not None

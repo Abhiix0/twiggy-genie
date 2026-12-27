@@ -20,6 +20,7 @@ SEARCH = "Show me biryani restaurants"
         ("No dairy, show me biryani restaurants within my current quota", "AI quota", None),
         ("No dairy, send to my delivery address", None, None),
         ("No dairy, change my address to 200 Market Street", None, None),
+        ("No dairy, show my AI quota under 200 tokens", None, None),
     ],
 )
 def test_address_and_quota_preserve_restrictions_before_returning(
